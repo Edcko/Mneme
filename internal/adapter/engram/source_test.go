@@ -62,6 +62,9 @@ func assertGone(t *testing.T, dir string) {
 	}
 }
 
+// memories keeps only the memories of a snapshot, for the tests about them.
+func memories(s ingest.Snapshot, err error) ([]ingest.Memory, error) { return s.Memories, err }
+
 func byID(ms []ingest.Memory) map[string]ingest.Memory {
 	m := map[string]ingest.Memory{}
 	for _, x := range ms {
@@ -174,7 +177,7 @@ func TestTempDirIsPrivate(t *testing.T) {
 
 func TestObservationMapping(t *testing.T) {
 	f := &fakeRunner{fixture: "export.json"}
-	ms, err := newFake(t, f).Snapshot(context.Background(), "")
+	ms, err := memories(newFake(t, f).Snapshot(context.Background(), ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,9 +223,43 @@ func TestObservationMapping(t *testing.T) {
 	}
 }
 
+// The source passes on every link as engram stores it, settled or not: which
+// ones the graph keeps is the ingestion's decision.
+func TestRelationMapping(t *testing.T) {
+	f := &fakeRunner{fixture: "export.json"}
+	snap, err := newFake(t, f).Snapshot(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []ingest.Link{
+		{
+			ID: "rel-1", Kind: "related", Status: "judged", Source: "obs-aaa", Target: "obs-eee",
+			Confidence: 0.9, Reason: "Same storage decision.", UpdatedAt: time.Date(2026, 12, 8, 9, 15, 0, 0, time.UTC),
+		},
+		// An unparsable updated_at falls back to created_at; a null reason is empty.
+		{
+			ID: "rel-2", Kind: "supersedes", Status: "judged", Source: "obs-aaa", Target: "obs-ddd",
+			Confidence: 1, UpdatedAt: time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC),
+		},
+		// A null confidence is zero.
+		{
+			ID: "rel-3", Kind: "pending", Status: "pending", Source: "obs-eee", Target: "obs-fff",
+			UpdatedAt: time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC),
+		},
+		// No identity and no readable time: passed on as it is.
+		{Kind: "compatible", Status: "judged", Source: "obs-aaa", Target: "obs-fff", Confidence: 0.7},
+	}
+	if !reflect.DeepEqual(snap.Links, want) {
+		t.Errorf("links = %+v\nwant    %+v", snap.Links, want)
+	}
+	if len(snap.Memories) != 6 {
+		t.Errorf("got %d memories next to the links, want 6", len(snap.Memories))
+	}
+}
+
 func TestProjectFallsBackToSession(t *testing.T) {
 	f := &fakeRunner{fixture: "export.json"}
-	ms, err := newFake(t, f).Snapshot(context.Background(), "")
+	ms, err := memories(newFake(t, f).Snapshot(context.Background(), ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +280,7 @@ func TestProjectFallsBackToSession(t *testing.T) {
 
 func TestUpdatedAtParsing(t *testing.T) {
 	f := &fakeRunner{fixture: "export.json"}
-	ms, err := newFake(t, f).Snapshot(context.Background(), "")
+	ms, err := memories(newFake(t, f).Snapshot(context.Background(), ""))
 	if err != nil {
 		t.Fatalf("bad timestamps must not fail the snapshot: %v", err)
 	}
@@ -269,15 +306,16 @@ func TestUpdatedAtParsing(t *testing.T) {
 }
 
 func TestEmptyExports(t *testing.T) {
+	// Neither file has links: one has no relations key, the other a null one.
 	for _, fx := range []string{"empty.json", "null_observations.json"} {
 		t.Run(fx, func(t *testing.T) {
 			f := &fakeRunner{fixture: fx}
-			ms, err := newFake(t, f).Snapshot(context.Background(), "")
+			snap, err := newFake(t, f).Snapshot(context.Background(), "")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(ms) != 0 {
-				t.Errorf("got %d memories, want 0", len(ms))
+			if len(snap.Memories) != 0 || len(snap.Links) != 0 {
+				t.Errorf("got %d memories and %d links, want none", len(snap.Memories), len(snap.Links))
 			}
 		})
 	}
@@ -285,7 +323,7 @@ func TestEmptyExports(t *testing.T) {
 
 func TestUnknownProjectIsEmptySnapshot(t *testing.T) {
 	f := &fakeRunner{err: errors.New("exit status 1"), out: []byte("engram: unknown project: nope\n")}
-	ms, err := newFake(t, f).Snapshot(context.Background(), "nope")
+	ms, err := memories(newFake(t, f).Snapshot(context.Background(), "nope"))
 	if err != nil {
 		t.Fatalf("unknown project must not be an error: %v", err)
 	}
@@ -372,7 +410,7 @@ func TestDefaultRunnerCancelAndExit(t *testing.T) {
 
 	t.Run("non-zero exit with unknown project", func(t *testing.T) {
 		s := New(Options{Bin: script(`echo "engram: unknown project: x" >&2; exit 1`)})
-		ms, err := s.Snapshot(context.Background(), "x")
+		ms, err := memories(s.Snapshot(context.Background(), "x"))
 		if err != nil || len(ms) != 0 {
 			t.Fatalf("ms=%v err=%v", ms, err)
 		}
@@ -423,7 +461,7 @@ func TestIntegrationRealBinary(t *testing.T) {
 		t.Skip("engram not on PATH")
 	}
 	s := New(Options{Bin: bin, Env: []string{"ENGRAM_DATA_DIR=" + t.TempDir()}})
-	ms, err := s.Snapshot(context.Background(), "")
+	ms, err := memories(s.Snapshot(context.Background(), ""))
 	if err != nil {
 		t.Fatal(err)
 	}

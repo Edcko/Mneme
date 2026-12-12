@@ -23,19 +23,53 @@ type Memory struct {
 	UpdatedAt time.Time
 	// Deleted marks a memory the source soft-deleted.
 	Deleted bool
-	// SupersededBy is the ID of the memory that replaced this one, if any.
+	// SupersededBy is the ID of the memory that replaced this one, if any. A
+	// source may leave it empty and report the replacement as a link instead.
 	SupersededBy string
+	// SupersededAt is when the replacement was established; zero when unknown.
+	SupersededAt time.Time
 }
 
 // Live reports whether the memory still contributes facts to the graph.
 func (m Memory) Live() bool { return !m.Deleted && m.SupersededBy == "" }
 
+// StatusJudged is the Status of a link that a judge settled.
+const StatusJudged = "judged"
+
+// Link is a relation between two memories as the source reports it, settled
+// or not. Source and Target are memory IDs; in a supersedes link Source is the
+// newer memory.
+type Link struct {
+	// ID is the link's stable identity in the source.
+	ID string
+	// Kind is the source's word for the relation, such as related or
+	// supersedes.
+	Kind string
+	// Status is the source's word for how settled the link is.
+	Status     string
+	Source     string
+	Target     string
+	Confidence float64
+	Reason     string
+	// UpdatedAt is when the link last changed, which for a judged link is when
+	// it was judged.
+	UpdatedAt time.Time
+}
+
+// Snapshot is everything a source holds for a scope at one moment.
+type Snapshot struct {
+	Memories []Memory
+	// Links holds every link between memories of the scope, of any kind and
+	// status. The ingestion decides which ones to keep.
+	Links []Link
+}
+
 // Source reads memories from an external memory system.
 type Source interface {
-	// Snapshot returns every memory of project, or of all projects when
-	// project is empty. The result must be complete: a memory missing from it
-	// is treated as removed from the source.
-	Snapshot(ctx context.Context, project string) ([]Memory, error)
+	// Snapshot returns every memory of project and the links between them, or
+	// of all projects when project is empty. The result must be complete: a
+	// memory or link missing from it is treated as removed from the source.
+	Snapshot(ctx context.Context, project string) (Snapshot, error)
 }
 
 // EntityKey identifies an entity inside one project.
@@ -75,17 +109,23 @@ type Applied struct {
 }
 
 // Graph is the write side of the graph store.
+//
+// The store keeps one record per memory that the source still holds: its
+// reference (ID, Ref, Type, Title, Project, UpdatedAt), its text (Title and
+// Content, searchable by word), the ID of the memory that replaced it, if any,
+// and its fingerprint. A memory is either current, and then it contributes
+// facts, or superseded, and then it contributes none.
 type Graph interface {
-	// Fingerprints returns memory ID to fingerprint for every ingested memory
-	// of project, or of all projects when project is empty.
+	// Fingerprints returns memory ID to fingerprint for every stored memory of
+	// project, current or superseded, or of all projects when project is empty.
 	Fingerprints(ctx context.Context, project string) (map[string]string, error)
 
-	// Apply makes the graph reflect exactly the facts d derived from m, in one
-	// atomic step:
+	// Apply stores m as a current memory and makes the graph reflect exactly
+	// the facts d derived from it, in one atomic step:
+	//   - the record of m is written, with no replacement;
 	//   - entities are upserted by (m.Project, Type, Key); a non-empty Summary
 	//     replaces the stored one;
-	//   - the mentions of m are replaced by d.Entities, and m is recorded as
-	//     evidence (ID, Ref, Title, Project, UpdatedAt);
+	//   - the mentions of m are replaced by d.Entities;
 	//   - active relations of m that d no longer asserts get InvalidAt =
 	//     m.UpdatedAt;
 	//   - relations of m that d still asserts are left untouched;
@@ -98,8 +138,28 @@ type Graph interface {
 	// fingerprint it changes nothing and reports Unchanged.
 	Apply(ctx context.Context, m Memory, fingerprint string, d Derived) (Applied, error)
 
-	// Retire invalidates, at time at, every active relation of the memory,
-	// removes its mentions and forgets its fingerprint, in one atomic step.
+	// Supersede stores m as a memory that m.SupersededBy replaced, in one
+	// atomic step: the record of m is written with that replacement, every
+	// active relation of m gets InvalidAt = at, the mentions of m are removed
+	// and fingerprint is recorded for m.ID. The text stays searchable.
+	//
+	// Supersede is idempotent in the same way as Apply.
+	Supersede(ctx context.Context, m Memory, fingerprint string, at time.Time) (Applied, error)
+
+	// Retire forgets a memory the source no longer holds, in one atomic step:
+	// every active relation of the memory gets InvalidAt = at, and its
+	// mentions, its record with its text and its fingerprint are removed.
 	// Retiring an unknown memory changes nothing.
 	Retire(ctx context.Context, memoryID string, at time.Time) (Applied, error)
+
+	// SetLinks makes the stored links of a scope equal to links, in one atomic
+	// step, and reports how many were added, changed or removed. The scope is
+	// every stored link whose Project equals project, or every stored link
+	// when project is empty. Storing the same links again changes nothing and
+	// reports zero.
+	SetLinks(ctx context.Context, project string, links []graph.Link) (int, error)
+
+	// MarkIngested records that a run covering project, or every project when
+	// it is empty, finished at the given time.
+	MarkIngested(ctx context.Context, project string, at time.Time) error
 }

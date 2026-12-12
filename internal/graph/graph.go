@@ -50,6 +50,14 @@ type Entity struct {
 	Mentions int `json:"mentions"`
 }
 
+// Associated is the predicate of a symmetric fact: the same memory mentions
+// both entities. It says that they go together, not how they relate.
+const Associated = "asociado_con"
+
+// Symmetric reports whether a predicate holds in both directions. A symmetric
+// fact is stored once, with its two ends in a fixed order.
+func Symmetric(predicate string) bool { return predicate == Associated }
+
 // Relation is a directed edge asserted by one memory. Relations are never
 // deleted: when the memory stops asserting one, InvalidAt is set.
 type Relation struct {
@@ -62,6 +70,10 @@ type Relation struct {
 	MemoryID   string     `json:"memory_id"`
 	ValidFrom  time.Time  `json:"valid_from"`
 	InvalidAt  *time.Time `json:"invalid_at,omitempty"`
+	// Weight is the number of memories that state the fact: the ones that
+	// still do while it holds, all the ones that did once it ended. Queries
+	// set it; a stored assertion has none.
+	Weight int `json:"weight,omitempty"`
 }
 
 // Active reports whether the relation is still asserted.
@@ -72,10 +84,61 @@ type MemoryRef struct {
 	// ID is the memory's stable identity in its source.
 	ID string `json:"id"`
 	// Ref is the source-local numeric id, used to look the memory up there.
-	Ref       int64     `json:"ref"`
-	Title     string    `json:"title"`
+	Ref   int64  `json:"ref"`
+	Title string `json:"title"`
+	// Type is the kind of memory in its source, such as decision or bugfix.
+	Type      string    `json:"type,omitempty"`
 	Project   string    `json:"project,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// Document is a stored memory with its text.
+type Document struct {
+	MemoryRef
+	Content string `json:"content"`
+	// SupersededBy is the ID of the memory that replaced this one. It is empty
+	// for a current memory.
+	SupersededBy string `json:"superseded_by,omitempty"`
+}
+
+// LinkKind says how two memories relate, in the words of the memory source.
+type LinkKind string
+
+const (
+	// LinkRelated joins two memories about the same thing.
+	LinkRelated LinkKind = "related"
+	// LinkCompatible joins two memories that hold together.
+	LinkCompatible LinkKind = "compatible"
+	// LinkScoped joins two memories that both hold, each in its own scope.
+	LinkScoped LinkKind = "scoped"
+	// LinkSupersedes says that the source memory replaces the target.
+	LinkSupersedes LinkKind = "supersedes"
+	// LinkConflicts joins two memories that contradict each other.
+	LinkConflicts LinkKind = "conflicts_with"
+)
+
+// Valid reports whether k is a kind of link the graph keeps.
+func (k LinkKind) Valid() bool {
+	switch k {
+	case LinkRelated, LinkCompatible, LinkScoped, LinkSupersedes, LinkConflicts:
+		return true
+	}
+	return false
+}
+
+// Link is a judged relation between two memories, mirrored from the memory
+// source. Source and Target are memory IDs.
+type Link struct {
+	// ID is the link's stable identity in the memory source.
+	ID     string   `json:"id"`
+	Kind   LinkKind `json:"kind"`
+	Source string   `json:"source"`
+	Target string   `json:"target"`
+	// Project is the project of the source memory.
+	Project    string    `json:"project,omitempty"`
+	Confidence float64   `json:"confidence"`
+	Reason     string    `json:"reason,omitempty"`
+	JudgedAt   time.Time `json:"judged_at"`
 }
 
 // Node is an entity reached by a traversal, with its distance from the seed.
@@ -109,5 +172,11 @@ type Stats struct {
 	Entities         int `json:"entities"`
 	ActiveRelations  int `json:"active_relations"`
 	RetiredRelations int `json:"retired_relations"`
-	Memories         int `json:"memories"`
+	// Memories counts the stored memories, current and superseded.
+	Memories int `json:"memories"`
+	// Links counts the stored links between memories.
+	Links int `json:"links"`
+	// IngestedAt is when the last ingestion run that covered the scope
+	// finished; nil when there was none.
+	IngestedAt *time.Time `json:"ingested_at,omitempty"`
 }

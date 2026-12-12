@@ -14,8 +14,9 @@ import (
 // least one memory asserted it: assertions that overlap or touch merge into
 // one period, and a gap between them starts a new one.
 //
-// A period carries the id and the memory of the assertion that opened it.
-// Periods come most recent first.
+// A period carries the id and the memory of the assertion that opened it, and
+// as its weight the number of assertions behind it: the ones still valid while
+// the fact holds, all of them once it ended. Periods come most recent first.
 func facts(assertions []graph.Relation) []graph.Relation {
 	if len(assertions) == 0 {
 		return nil
@@ -46,21 +47,36 @@ func facts(assertions []graph.Relation) []graph.Relation {
 			return group[i].ID < group[j].ID
 		})
 
-		current := group[0]
-		for _, a := range group[1:] {
+		current, total, valid := group[0], 0, 0
+		closePeriod := func() {
+			current.Weight = total
 			if current.InvalidAt == nil {
-				break // valid from here on: later assertions add nothing
+				current.Weight = valid
 			}
-			if a.ValidFrom.After(*current.InvalidAt) {
-				periods = append(periods, current)
-				current = a
+			periods = append(periods, current)
+		}
+		count := func(a graph.Relation) {
+			total++
+			if a.InvalidAt == nil {
+				valid++
+			}
+		}
+		count(current)
+		for _, a := range group[1:] {
+			if current.InvalidAt != nil && a.ValidFrom.After(*current.InvalidAt) {
+				closePeriod()
+				current, total, valid = a, 0, 0
+				count(a)
 				continue
 			}
-			if a.InvalidAt == nil || a.InvalidAt.After(*current.InvalidAt) {
+			count(a)
+			// A period that is still valid stays so; an ended one reaches as
+			// far as the assertion that lasted longest.
+			if current.InvalidAt != nil && (a.InvalidAt == nil || a.InvalidAt.After(*current.InvalidAt)) {
 				current.InvalidAt = a.InvalidAt
 			}
 		}
-		periods = append(periods, current)
+		closePeriod()
 	}
 
 	sort.SliceStable(periods, func(i, j int) bool {

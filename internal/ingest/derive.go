@@ -16,7 +16,9 @@ import (
 // A relation endpoint resolves to an extracted entity by name (ignoring case),
 // then by canonical name; an endpoint that matches nothing becomes a concept
 // entity. Relations with a blank predicate, an unusable endpoint or the same
-// entity on both sides are dropped, and duplicates collapse.
+// entity on both sides are dropped, and duplicates collapse. The two ends of a
+// symmetric relation (see graph.Symmetric) are put in a fixed order, so that
+// both ways of stating it are one relation.
 func Derive(res extract.Result) Derived {
 	d := deriver{
 		index:  map[EntityKey]int{},
@@ -54,6 +56,10 @@ func Derive(res extract.Result) Derived {
 		if source.Key == "" || target.Key == "" || source == target {
 			continue
 		}
+		// A symmetric fact is the same whichever way it is stated.
+		if graph.Symmetric(predicate) && before(target, source) {
+			source, target = target, source
+		}
 		t := triple{source, predicate, target}
 		if seen[t] {
 			continue
@@ -68,6 +74,14 @@ func Derive(res extract.Result) Derived {
 		d.out.Relations = append(d.out.Relations, DerivedRelation{Source: source, Predicate: predicate, Target: target})
 	}
 	return d.out
+}
+
+// before orders entity identities: by type, then by key.
+func before(a, b EntityKey) bool {
+	if a.Type != b.Type {
+		return a.Type < b.Type
+	}
+	return a.Key < b.Key
 }
 
 // keyClass separates file keys from every other key: both are strings, but

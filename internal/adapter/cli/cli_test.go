@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -141,8 +142,8 @@ func contains(t *testing.T, name, got string, wants ...string) {
 
 func TestIngestCallsServiceAndPrintsReport(t *testing.T) {
 	h := newHarness()
-	h.i.report = ingest.Report{Scanned: 10, Applied: 4, Unchanged: 5, Retired: 1, Failed: 0,
-		RelationsAdded: 7, RelationsInvalidated: 2, Duration: 1500 * time.Millisecond}
+	h.i.report = ingest.Report{Scanned: 10, Applied: 4, Unchanged: 5, Superseded: 3, Retired: 1, Failed: 0,
+		RelationsAdded: 7, RelationsInvalidated: 2, Links: 81, LinksChanged: 6, Duration: 1500 * time.Millisecond}
 	code := h.run("ingest", "--project", "p", "--allow-empty")
 	if code != 0 {
 		t.Fatalf("code = %d, stderr = %q", code, h.stderr.String())
@@ -152,6 +153,11 @@ func TestIngestCallsServiceAndPrintsReport(t *testing.T) {
 	}
 	contains(t, "stdout", h.stdout.String(), "scanned", "10", "applied", "4", "unchanged", "5",
 		"retired", "1", "failed", "0", "relations added", "7", "relations invalidated", "2", "1.5s")
+	for _, line := range []string{`superseded\s+3\n`, `links\s+81\n`, `links changed\s+6\n`} {
+		if !regexp.MustCompile(line).MatchString(h.stdout.String()) {
+			t.Errorf("stdout missing a line like %q in:\n%s", line, h.stdout.String())
+		}
+	}
 	if h.stderr.Len() != 0 {
 		t.Errorf("stderr = %q, want empty", h.stderr.String())
 	}

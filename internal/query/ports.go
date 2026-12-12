@@ -23,9 +23,9 @@ type EntityFilter struct {
 
 // Reader is the read side of the graph store.
 //
-// An entity is live while at least one live memory mentions it. Listings
-// return live entities only; lookups by id also return entities that survive
-// only as part of history.
+// A memory is current until another one replaces it. An entity is live while
+// at least one current memory mentions it. Listings return live entities only;
+// lookups by id also return entities that survive only as part of history.
 type Reader interface {
 	// Entity returns the entity with the given id, or graph.ErrNotFound.
 	Entity(ctx context.Context, id int64) (graph.Entity, error)
@@ -43,11 +43,11 @@ type Reader interface {
 	FindEntities(ctx context.Context, f EntityFilter) ([]graph.Entity, error)
 
 	// RelationsOf returns the relations that touch any of ids as source or
-	// target, most recent ValidFrom first. Invalidated relations are included
-	// only when includeInvalid is true.
+	// target, one per memory that asserts each, most recent ValidFrom first.
+	// Invalidated relations are included only when includeInvalid is true.
 	RelationsOf(ctx context.Context, ids []int64, includeInvalid bool) ([]graph.Relation, error)
 
-	// Evidence returns up to limit live memories that mention the entity,
+	// Evidence returns up to limit current memories that mention the entity,
 	// most recently updated first.
 	Evidence(ctx context.Context, entityID int64, limit int) ([]graph.MemoryRef, error)
 
@@ -55,7 +55,11 @@ type Reader interface {
 	// every project when project is empty.
 	ActiveEdges(ctx context.Context, project string) ([]graph.Edge, error)
 
-	// Stats counts live entities, relations and ingested memories in project,
-	// or everywhere when project is empty.
+	// Stats counts live entities, relations, stored memories and the links
+	// between them in project, or everywhere when project is empty. A link
+	// belongs to the project of its source memory. IngestedAt is when the last
+	// ingestion run that covered the scope finished: for a project, the later
+	// of its own runs and the runs over every project; for every project,
+	// only the runs over every project.
 	Stats(ctx context.Context, project string) (graph.Stats, error)
 }

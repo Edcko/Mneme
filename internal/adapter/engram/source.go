@@ -1,5 +1,6 @@
-// Package engram reads memories from the engram CLI. It only ever runs
-// `engram export`, so it can never change engram's store.
+// Package engram reads memories, and the judged relations between them, from
+// the engram CLI. It only ever runs `engram export`, so it can never change
+// engram's store.
 package engram
 
 import (
@@ -68,10 +69,14 @@ func execRun(ctx context.Context, bin string, args, env []string) ([]byte, error
 // Snapshot exports project (every project when empty) into a private
 // temporary directory, parses the JSON and removes the directory before
 // returning, on every path, because the export holds private memories.
-func (s *Source) Snapshot(ctx context.Context, project string) ([]ingest.Memory, error) {
+//
+// The snapshot holds every observation as a memory and every relation between
+// observations as a link, settled or not.
+func (s *Source) Snapshot(ctx context.Context, project string) (ingest.Snapshot, error) {
+	var none ingest.Snapshot
 	dir, err := os.MkdirTemp("", "mneme-engram-export-")
 	if err != nil {
-		return nil, fmt.Errorf("engram: create temporary directory: %w", err)
+		return none, fmt.Errorf("engram: create temporary directory: %w", err)
 	}
 	defer os.RemoveAll(dir)
 
@@ -86,27 +91,27 @@ func (s *Source) Snapshot(ctx context.Context, project string) ([]ingest.Memory,
 	out, err := s.run(ctx, s.bin, args, s.env)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, fmt.Errorf("engram: export cancelled: %w", errors.Join(ctxErr, err))
+			return none, fmt.Errorf("engram: export cancelled: %w", errors.Join(ctxErr, err))
 		}
 		// engram prints "engram: unknown project: <name>" and exits non-zero
 		// for a project it has never stored anything for. That project simply
 		// has no memories, so it is an empty snapshot. This matches engram's
 		// message text (v3.7.x); there is no distinct exit code to rely on.
 		if bytes.Contains(out, []byte("unknown project")) {
-			return nil, nil
+			return none, nil
 		}
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("engram: executable %q not found: %w", s.bin, err)
+			return none, fmt.Errorf("engram: executable %q not found: %w", s.bin, err)
 		}
 		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return nil, fmt.Errorf("engram: export failed: %w: %s", err, msg)
+			return none, fmt.Errorf("engram: export failed: %w: %s", err, msg)
 		}
-		return nil, fmt.Errorf("engram: export failed: %w", err)
+		return none, fmt.Errorf("engram: export failed: %w", err)
 	}
 
 	f, err := os.Open(file)
 	if err != nil {
-		return nil, fmt.Errorf("engram: export file was not written: %w", err)
+		return none, fmt.Errorf("engram: export file was not written: %w", err)
 	}
 	defer f.Close()
 	return parse(f)
@@ -131,19 +136,35 @@ type rawSession struct {
 	Project string `json:"project"`
 }
 
+// rawRelation is a relation between two observations, named by their sync
+// ids. In a supersedes relation the source is the newer observation.
+type rawRelation struct {
+	SyncID     string  `json:"sync_id"`
+	Relation   string  `json:"relation"`
+	Status     string  `json:"judgment_status"`
+	SourceID   string  `json:"source_id"`
+	TargetID   string  `json:"target_id"`
+	Confidence float64 `json:"confidence"`
+	Reason     string  `json:"reason"`
+	CreatedAt  string  `json:"created_at"`
+	UpdatedAt  string  `json:"updated_at"`
+}
+
 // parse streams the export so large files are never held as one string. Keys
 // may arrive in any order, so project resolution happens after the scan.
-func parse(r io.Reader) ([]ingest.Memory, error) {
+func parse(r io.Reader) (ingest.Snapshot, error) {
+	var none ingest.Snapshot
 	dec := json.NewDecoder(r)
 	if err := expectDelim(dec, '{'); err != nil {
-		return nil, invalid(err)
+		return none, invalid(err)
 	}
 	sessions := map[string]string{}
 	var obs []rawObservation
+	var links []ingest.Link
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
-			return nil, invalid(err)
+			return none, invalid(err)
 		}
 		key, _ := tok.(string)
 		switch key {
@@ -151,23 +172,25 @@ func parse(r io.Reader) ([]ingest.Memory, error) {
 			err = decodeArray(dec, func(s rawSession) { sessions[s.ID] = s.Project })
 		case "observations":
 			err = decodeArray(dec, func(o rawObservation) { obs = append(obs, o) })
+		case "relations":
+			err = decodeArray(dec, func(r rawRelation) { links = append(links, toLink(r)) })
 		default:
 			var skip json.RawMessage
 			err = dec.Decode(&skip)
 		}
 		if err != nil {
-			return nil, invalid(err)
+			return none, invalid(err)
 		}
 	}
 	if err := expectDelim(dec, '}'); err != nil {
-		return nil, invalid(err)
+		return none, invalid(err)
 	}
 
 	mems := make([]ingest.Memory, 0, len(obs))
 	for _, o := range obs {
 		mems = append(mems, toMemory(o, sessions))
 	}
-	return mems, nil
+	return ingest.Snapshot{Memories: mems, Links: links}, nil
 }
 
 func invalid(err error) error {
@@ -233,6 +256,26 @@ func toMemory(o rawObservation, sessions map[string]string) ingest.Memory {
 		UpdatedAt:    updated,
 		Deleted:      o.DeletedAt != nil && *o.DeletedAt != "",
 		SupersededBy: o.SupersededBy,
+	}
+}
+
+// toLink maps a relation as engram stores it. Nothing is filtered here: which
+// links the graph keeps is the ingestion's decision. The ends are sync ids,
+// which are the IDs of the memories they name.
+func toLink(r rawRelation) ingest.Link {
+	updated := parseTime(r.UpdatedAt)
+	if updated.IsZero() {
+		updated = parseTime(r.CreatedAt)
+	}
+	return ingest.Link{
+		ID:         r.SyncID,
+		Kind:       r.Relation,
+		Status:     r.Status,
+		Source:     r.SourceID,
+		Target:     r.TargetID,
+		Confidence: r.Confidence,
+		Reason:     r.Reason,
+		UpdatedAt:  updated,
 	}
 }
 

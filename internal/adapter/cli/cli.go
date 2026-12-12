@@ -280,10 +280,13 @@ func (a *App) printReport(r ingest.Report) {
 	fmt.Fprintf(w, "scanned\t%d\n", r.Scanned)
 	fmt.Fprintf(w, "applied\t%d\n", r.Applied)
 	fmt.Fprintf(w, "unchanged\t%d\n", r.Unchanged)
+	fmt.Fprintf(w, "superseded\t%d\n", r.Superseded)
 	fmt.Fprintf(w, "retired\t%d\n", r.Retired)
 	fmt.Fprintf(w, "failed\t%d\n", r.Failed)
 	fmt.Fprintf(w, "relations added\t%d\n", r.RelationsAdded)
 	fmt.Fprintf(w, "relations invalidated\t%d\n", r.RelationsInvalidated)
+	fmt.Fprintf(w, "links\t%d\n", r.Links)
+	fmt.Fprintf(w, "links changed\t%d\n", r.LinksChanged)
 	fmt.Fprintf(w, "duration\t%s\n", r.Duration)
 	w.Flush()
 }

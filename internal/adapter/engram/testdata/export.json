@@ -15,5 +15,11 @@
     {"id": 5, "sync_id": "obs-eee", "session_id": "s3", "type": "note", "title": "Orphan", "content": "no project anywhere", "scope": "personal", "revision_count": 1, "created_at": "2026-12-07 08:00:00", "deleted_at": ""},
     {"id": 6, "sync_id": "obs-fff", "session_id": "missing", "type": "note", "title": "No dates", "content": "x", "scope": "project", "revision_count": 1, "updated_at": "nope", "created_at": "nope"}
   ],
+  "relations": [
+    {"id": 1, "sync_id": "rel-1", "source_id": "obs-aaa", "target_id": "obs-eee", "relation": "related", "judgment_status": "judged", "confidence": 0.9, "reason": "Same storage decision.", "marked_by_actor": "agent", "marked_by_kind": "agent", "created_at": "2026-12-08 08:00:00", "updated_at": "2026-12-08 09:15:00"},
+    {"id": 2, "sync_id": "rel-2", "source_id": "obs-aaa", "target_id": "obs-ddd", "relation": "supersedes", "judgment_status": "judged", "confidence": 1, "reason": null, "created_at": "2026-12-09 08:00:00", "updated_at": "garbage"},
+    {"id": 3, "sync_id": "rel-3", "source_id": "obs-eee", "target_id": "obs-fff", "relation": "pending", "judgment_status": "pending", "confidence": null, "reason": null, "created_at": "2026-12-10 08:00:00", "updated_at": "2026-12-10 08:00:00"},
+    {"id": 4, "sync_id": "", "source_id": "obs-aaa", "target_id": "obs-fff", "relation": "compatible", "judgment_status": "judged", "confidence": 0.7, "created_at": "nope", "updated_at": "nope"}
+  ],
   "prompts": null
 }

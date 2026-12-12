@@ -16,7 +16,7 @@ import (
 const module = "github.com/Edcko/Mneme"
 
 // corePackages may import only the standard library and each other.
-var corePackages = []string{"graph", "extract", "ingest", "query"}
+var corePackages = []string{"graph", "extract", "ingest", "query", "recall"}
 
 func corePaths() map[string]bool {
 	paths := map[string]bool{}

@@ -149,3 +149,36 @@ func TestDeriveRelations(t *testing.T) {
 		})
 	}
 }
+
+// A symmetric fact has no direction, so the same pair must be the same fact
+// whichever way a memory happens to state it.
+func TestDeriveStoresASymmetricFactInOneDirection(t *testing.T) {
+	res := extract.Result{
+		Entities: []extract.Entity{
+			{Name: "SQLite", Type: graph.TypeTool},
+			{Name: "Go", Type: graph.TypeLanguage},
+			{Name: "Docker", Type: graph.TypeTool},
+		},
+		Relations: []extract.Relation{
+			{Source: "SQLite", Predicate: graph.Associated, Target: "Go"},
+			{Source: "Go", Predicate: graph.Associated, Target: "SQLite"},
+			{Source: "SQLite", Predicate: graph.Associated, Target: "Docker"},
+			// A directed predicate keeps both directions as two facts.
+			{Source: "SQLite", Predicate: "usa", Target: "Docker"},
+			{Source: "Docker", Predicate: "usa", Target: "SQLite"},
+		},
+	}
+
+	got := Derive(res).Relations
+
+	sqlite, docker, golang := key(graph.TypeTool, "sqlite"), key(graph.TypeTool, "docker"), key(graph.TypeLanguage, "go")
+	want := []DerivedRelation{
+		{Source: golang, Predicate: graph.Associated, Target: sqlite},
+		{Source: docker, Predicate: graph.Associated, Target: sqlite},
+		{Source: sqlite, Predicate: "usa", Target: docker},
+		{Source: docker, Predicate: "usa", Target: sqlite},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("relations = %+v\nwant        %+v", got, want)
+	}
+}

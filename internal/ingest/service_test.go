@@ -13,11 +13,14 @@ import (
 )
 
 type fakeSource struct {
-	mems []Memory
-	err  error
+	mems  []Memory
+	links []Link
+	err   error
 }
 
-func (f *fakeSource) Snapshot(context.Context, string) ([]Memory, error) { return f.mems, f.err }
+func (f *fakeSource) Snapshot(context.Context, string) (Snapshot, error) {
+	return Snapshot{Memories: f.mems, Links: f.links}, f.err
+}
 
 // fakeExtractor reports the whole text as a single tool entity.
 type fakeExtractor struct{ version string }
@@ -34,7 +37,19 @@ type fakeGraph struct {
 	applied      []string
 	retired      []string
 	retiredAt    []time.Time
+	// superseded holds "older<-newer" for every memory written as replaced.
+	superseded   []string
+	supersededAt []time.Time
+	links        []graph.Link
+	linkScope    string
+	marks        []mark
 	failOn       string
+}
+
+// mark is one recorded end of a run.
+type mark struct {
+	project string
+	at      time.Time
 }
 
 func newFakeGraph() *fakeGraph { return &fakeGraph{fingerprints: map[string]string{}} }
@@ -64,6 +79,44 @@ func (g *fakeGraph) Retire(_ context.Context, memoryID string, at time.Time) (Ap
 	g.retired = append(g.retired, memoryID)
 	g.retiredAt = append(g.retiredAt, at)
 	return Applied{RelationsInvalidated: 1}, nil
+}
+
+func (g *fakeGraph) Supersede(_ context.Context, m Memory, fingerprint string, at time.Time) (Applied, error) {
+	if m.ID == g.failOn {
+		return Applied{}, errors.New("disk full")
+	}
+	if g.fingerprints[m.ID] == fingerprint {
+		return Applied{Unchanged: true}, nil
+	}
+	g.fingerprints[m.ID] = fingerprint
+	g.superseded = append(g.superseded, m.ID+"<-"+m.SupersededBy)
+	g.supersededAt = append(g.supersededAt, at)
+	return Applied{RelationsInvalidated: 1}, nil
+}
+
+// SetLinks replaces the stored links and counts the ones added, changed or
+// removed.
+func (g *fakeGraph) SetLinks(_ context.Context, project string, links []graph.Link) (int, error) {
+	before := map[string]graph.Link{}
+	for _, l := range g.links {
+		before[l.ID] = l
+	}
+	changed := 0
+	for _, l := range links {
+		if old, ok := before[l.ID]; !ok || old != l {
+			changed++
+		}
+		delete(before, l.ID)
+	}
+	changed += len(before)
+	g.links = links
+	g.linkScope = project
+	return changed, nil
+}
+
+func (g *fakeGraph) MarkIngested(_ context.Context, project string, at time.Time) error {
+	g.marks = append(g.marks, mark{project, at})
+	return nil
 }
 
 func mem(id, content string) Memory {
@@ -134,7 +187,6 @@ func TestRunRetiresMemoriesThatStoppedBeingLive(t *testing.T) {
 		change func(src *fakeSource)
 	}{
 		{"soft-deleted in the source", func(src *fakeSource) { src.mems[1].Deleted = true }},
-		{"superseded by another memory", func(src *fakeSource) { src.mems[1].SupersededBy = "a" }},
 		{"absent from the snapshot", func(src *fakeSource) { src.mems = src.mems[:1] }},
 	}
 	for _, tt := range tests {
@@ -257,9 +309,11 @@ func TestFingerprintChangesWithWhatDrivesExtraction(t *testing.T) {
 	}
 
 	changes := map[string]func(m *Memory){
-		"title":   func(m *Memory) { m.Title = "other" },
-		"content": func(m *Memory) { m.Content = "other" },
-		"project": func(m *Memory) { m.Project = "other" },
+		"title":       func(m *Memory) { m.Title = "other" },
+		"content":     func(m *Memory) { m.Content = "other" },
+		"project":     func(m *Memory) { m.Project = "other" },
+		"type":        func(m *Memory) { m.Type = "decision" },
+		"replacement": func(m *Memory) { m.SupersededBy = "b" },
 	}
 	for name, change := range changes {
 		m := base

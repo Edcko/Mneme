@@ -589,3 +589,49 @@ func TestTraverseListsAFactOnce(t *testing.T) {
 		t.Errorf("relations = %+v\nwant        %+v", got, want)
 	}
 }
+
+// The weight of a fact is how many memories state it: the ones that still do
+// while the fact holds, and all the ones that did once it ended.
+func TestFactsCarryTheNumberOfMemoriesThatAssertThem(t *testing.T) {
+	f := threeTools()
+	f.assert(10, 1, 2, "uses", "m1", 5, 0)
+	f.assert(11, 1, 2, "uses", "m2", 3, 0)
+	f.assert(12, 1, 2, "uses", "m3", 2, 4) // stopped while the other two still hold
+	f.assert(13, 1, 3, "uses", "m1", 1, 2)
+	f.assert(14, 1, 3, "uses", "m2", 2, 3) // touches the previous one: one ended period of two
+	f.assert(15, 1, 3, "uses", "m4", 6, 0) // stated again later by one memory
+	svc := NewService(f)
+
+	weights := func(rels []graph.Relation) map[period]int {
+		out := map[period]int{}
+		for i, p := range periodsOf(rels) {
+			out[p] = rels[i].Weight
+		}
+		return out
+	}
+
+	history, err := svc.History(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantHistory := map[period]int{
+		{"API -[uses]-> Redis", 2, 0}: 2,
+		{"API -[uses]-> Kafka", 1, 3}: 2,
+		{"API -[uses]-> Kafka", 6, 0}: 1,
+	}
+	if got := weights(history); !reflect.DeepEqual(got, wantHistory) {
+		t.Errorf("history weights = %+v\nwant             %+v", got, wantHistory)
+	}
+
+	detail, err := svc.Entity(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNow := map[period]int{
+		{"API -[uses]-> Redis", 3, 0}: 2,
+		{"API -[uses]-> Kafka", 6, 0}: 1,
+	}
+	if got := weights(detail.Relations); !reflect.DeepEqual(got, wantNow) {
+		t.Errorf("current weights = %+v\nwant             %+v", got, wantNow)
+	}
+}
