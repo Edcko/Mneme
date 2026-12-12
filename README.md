@@ -163,7 +163,7 @@ What becomes a memory:
 | One turn: what was heard, each tool that ran, what was answered or sent | One memory of type `action`, titled by the phrase that was heard, dated by its last event |
 | One note the assistant was asked to remember | One memory of type `note`, titled by its topic |
 | A newer note on the same topic | Replaces the older one: `recall` answers with the newer and lists what it `replaces` |
-| A request to forget a topic | Its notes leave the graph; the journal keeps the lines, so it can be undone there |
+| A request to forget a topic | Its notes leave the graph. The notes file keeps every line: removing the `forget` line by hand brings them back |
 
 A journal memory has no project, no number and no entities: it is found by its
 words and by its time. In the text output it prints without a number.
@@ -171,7 +171,9 @@ words and by its time. In the text output it prints without a number.
 **Private memories.** A turn is private when part of it never went through a
 cloud model: speech sent straight to a coding session, a permission decided by
 voice, a turn handled by a local model. Its title is a safe line that quotes
-nothing; its text is shown only by `mneme recall`, marked `(private)`.
+nothing; its text is shown only by `mneme recall`, marked `(private)`. A note
+written in such a turn is private too: the safe line is its title, and its
+topic opens its text, so it is still found by its topic.
 
 The journal is reachable only through `mneme recall` on this machine. Mneme's
 MCP server and TUI do not show memory text today, and that stays.

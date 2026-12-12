@@ -466,12 +466,15 @@ func noteMemories(events []event) []ingest.Memory {
 			m := ingest.Memory{
 				ID:        "journal:note:" + ev.id,
 				Type:      "note",
-				Title:     strings.TrimSpace(ev.topic),
+				Title:     cut(oneLine(strings.TrimSpace(ev.topic))),
 				Content:   ev.text,
 				UpdatedAt: ev.at,
 				Private:   ev.private,
 			}
 			if ev.private {
+				// The safe line takes the title's place, so the topic opens the
+				// text: a private note is still found by its topic.
+				m.Content = m.Title + ": " + ev.text
 				m.Title = cut(oneLine(ev.summary))
 				if ev.summary == "" {
 					m.Title = privateNoteTitle
