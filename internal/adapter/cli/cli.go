@@ -89,25 +89,6 @@ func init() {
 	}
 }
 
-// NeedsGraph reports whether running args works on the graph. The composition
-// root uses it to avoid opening the store, and creating the data directory,
-// for the help, the version and usage errors.
-func NeedsGraph(args []string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	switch args[0] {
-	case "help", "version":
-		return false
-	}
-	for _, c := range commands {
-		if c.name == args[0] {
-			return true
-		}
-	}
-	return false
-}
-
 // Run executes one command. args excludes the program name. It returns the
 // process exit code: 0 on success, 1 when the command failed and 2 on a
 // usage error.

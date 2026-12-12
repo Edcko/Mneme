@@ -630,42 +630,6 @@ func TestUsageMentionsEveryCommand(t *testing.T) {
 	}
 }
 
-func TestNeedsGraph(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want bool
-	}{
-		{"no arguments print the help", nil, false},
-		{"help", []string{"help"}, false},
-		{"help flag", []string{"--help"}, false},
-		{"version", []string{"version"}, false},
-		{"an unknown command is a usage error", []string{"frobnicate"}, false},
-		{"ingest writes the graph", []string{"ingest", "--project", "p"}, true},
-		{"search reads the graph", []string{"search", "react"}, true},
-		{"mcp serves the graph", []string{"mcp"}, true},
-		{"tui browses the graph", []string{"tui"}, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := NeedsGraph(tt.args); got != tt.want {
-				t.Errorf("NeedsGraph(%v) = %v, want %v", tt.args, got, tt.want)
-			}
-		})
-	}
-}
-
-// Every command except help and version works on the graph, so a new command
-// is covered without touching NeedsGraph.
-func TestNeedsGraphCoversEveryCommand(t *testing.T) {
-	for _, c := range commands {
-		want := c.name != "help" && c.name != "version"
-		if got := NeedsGraph([]string{c.name}); got != want {
-			t.Errorf("NeedsGraph(%q) = %v, want %v", c.name, got, want)
-		}
-	}
-}
-
 func TestEntityWordsASingleMention(t *testing.T) {
 	h := newHarness()
 	h.q.resolveOut = graph.Entity{ID: 12, Name: "React", Type: graph.TypeTool}
