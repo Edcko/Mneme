@@ -3,6 +3,7 @@ package query
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"sort"
 	"strings"
@@ -437,5 +438,154 @@ func TestCommunities(t *testing.T) {
 	}
 	if len(limited) != 1 {
 		t.Errorf("got %d communities with limit 1, want 1", len(limited))
+	}
+}
+
+// day is a day of January 2026.
+func day(d int) time.Time { return time.Date(2026, 1, d, 0, 0, 0, 0, time.UTC) }
+
+// assert stores one assertion of source -[predicate]-> target made by a
+// memory, valid from a day until another; until 0 means it is still valid.
+func (f *fakeReader) assert(id, source, target int64, predicate, memory string, from, until int) {
+	r := graph.Relation{
+		ID: id, SourceID: source, TargetID: target, Predicate: predicate,
+		SourceName: f.entities[source].Name, TargetName: f.entities[target].Name,
+		MemoryID: memory, ValidFrom: day(from),
+	}
+	if until > 0 {
+		at := day(until)
+		r.InvalidAt = &at
+	}
+	f.relations = append(f.relations, r)
+}
+
+// period is what a reader sees of a relation: the fact and when it held.
+type period struct {
+	fact  string
+	from  int
+	until int // 0 when still valid
+}
+
+func periodsOf(rels []graph.Relation) []period {
+	var out []period
+	for _, r := range rels {
+		p := period{fact: r.SourceName + " -[" + r.Predicate + "]-> " + r.TargetName, from: r.ValidFrom.Day()}
+		if r.InvalidAt != nil {
+			p.until = r.InvalidAt.Day()
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func threeTools() *fakeReader {
+	f := newFakeReader()
+	f.add(1, graph.TypeTool, "API", 3)
+	f.add(2, graph.TypeTool, "Redis", 2)
+	f.add(3, graph.TypeTool, "Kafka", 1)
+	return f
+}
+
+// Every memory that states a relation stores its own assertion, so that it can
+// be invalidated alone. A reader wants the fact once.
+func TestEntityListsAFactOnceHoweverManyMemoriesAssertIt(t *testing.T) {
+	f := threeTools()
+	f.assert(10, 1, 2, "uses", "m1", 5, 0)
+	f.assert(11, 1, 2, "uses", "m2", 3, 0)
+	f.assert(12, 1, 3, "uses", "m1", 4, 0)
+	f.assert(13, 2, 1, "uses", "m3", 6, 0) // the opposite direction is another fact
+
+	detail, err := NewService(f).Entity(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []period{
+		{"Redis -[uses]-> API", 6, 0},
+		{"API -[uses]-> Kafka", 4, 0},
+		{"API -[uses]-> Redis", 3, 0}, // valid since the earliest assertion
+	}
+	if got := periodsOf(detail.Relations); !reflect.DeepEqual(got, want) {
+		t.Fatalf("relations = %+v\nwant        %+v", got, want)
+	}
+	// The fact points at the assertion that made it valid first.
+	if merged := detail.Relations[2]; merged.ID != 11 || merged.MemoryID != "m2" {
+		t.Errorf("merged fact carries id %d and memory %q, want 11 and m2", merged.ID, merged.MemoryID)
+	}
+}
+
+func TestHistoryMergesTheAssertionsOfAFactIntoValidityPeriods(t *testing.T) {
+	type assertion struct {
+		predicate   string
+		from, until int
+	}
+	tests := []struct {
+		name       string
+		assertions []assertion
+		want       []period
+	}{
+		{
+			"overlapping assertions make one period",
+			[]assertion{{"uses", 1, 5}, {"uses", 3, 9}},
+			[]period{{"API -[uses]-> Redis", 1, 9}},
+		},
+		{
+			"an assertion inside another adds nothing",
+			[]assertion{{"uses", 1, 9}, {"uses", 3, 5}},
+			[]period{{"API -[uses]-> Redis", 1, 9}},
+		},
+		{
+			"one assertion still valid keeps the fact valid",
+			[]assertion{{"uses", 3, 0}, {"uses", 1, 5}},
+			[]period{{"API -[uses]-> Redis", 1, 0}},
+		},
+		{
+			"a period that starts when another ends continues it",
+			[]assertion{{"uses", 1, 4}, {"uses", 4, 8}},
+			[]period{{"API -[uses]-> Redis", 1, 8}},
+		},
+		{
+			"a gap gives two periods, most recent first",
+			[]assertion{{"uses", 1, 3}, {"uses", 6, 0}},
+			[]period{{"API -[uses]-> Redis", 6, 0}, {"API -[uses]-> Redis", 1, 3}},
+		},
+		{
+			"different predicates are different facts",
+			[]assertion{{"uses", 1, 0}, {"replaces", 2, 0}},
+			[]period{{"API -[replaces]-> Redis", 2, 0}, {"API -[uses]-> Redis", 1, 0}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := threeTools()
+			for i, a := range tt.assertions {
+				f.assert(int64(10+i), 1, 2, a.predicate, fmt.Sprintf("m%d", i), a.from, a.until)
+			}
+
+			history, err := NewService(f).History(context.Background(), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := periodsOf(history); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("history = %+v\nwant      %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestTraverseListsAFactOnce(t *testing.T) {
+	f := threeTools()
+	f.assert(10, 1, 2, "uses", "m1", 1, 0)
+	f.assert(11, 1, 2, "uses", "m2", 2, 0)
+	f.assert(12, 2, 3, "uses", "m1", 1, 0)
+
+	n, err := NewService(f).Traverse(context.Background(), 1, 2, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []period{{"API -[uses]-> Redis", 1, 0}, {"Redis -[uses]-> Kafka", 1, 0}}
+	if got := periodsOf(n.Relations); !reflect.DeepEqual(got, want) {
+		t.Errorf("relations = %+v\nwant        %+v", got, want)
 	}
 }

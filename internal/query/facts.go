@@ -1,0 +1,83 @@
+package query
+
+import (
+	"sort"
+
+	"github.com/Edcko/Mneme/internal/graph"
+)
+
+// facts turns stored assertions into what a reader wants to see.
+//
+// Every memory that states a relation stores its own assertion, so that it can
+// be invalidated when that memory changes. The same fact can therefore be
+// stored several times. facts gives each fact once per period in which at
+// least one memory asserted it: assertions that overlap or touch merge into
+// one period, and a gap between them starts a new one.
+//
+// A period carries the id and the memory of the assertion that opened it.
+// Periods come most recent first.
+func facts(assertions []graph.Relation) []graph.Relation {
+	if len(assertions) == 0 {
+		return nil
+	}
+
+	type fact struct {
+		source    int64
+		predicate string
+		target    int64
+	}
+	groups := map[fact][]graph.Relation{}
+	var order []fact
+	for _, a := range assertions {
+		f := fact{a.SourceID, a.Predicate, a.TargetID}
+		if _, seen := groups[f]; !seen {
+			order = append(order, f)
+		}
+		groups[f] = append(groups[f], a)
+	}
+
+	periods := make([]graph.Relation, 0, len(order))
+	for _, f := range order {
+		group := groups[f]
+		sort.SliceStable(group, func(i, j int) bool {
+			if !group[i].ValidFrom.Equal(group[j].ValidFrom) {
+				return group[i].ValidFrom.Before(group[j].ValidFrom)
+			}
+			return group[i].ID < group[j].ID
+		})
+
+		current := group[0]
+		for _, a := range group[1:] {
+			if current.InvalidAt == nil {
+				break // valid from here on: later assertions add nothing
+			}
+			if a.ValidFrom.After(*current.InvalidAt) {
+				periods = append(periods, current)
+				current = a
+				continue
+			}
+			if a.InvalidAt == nil || a.InvalidAt.After(*current.InvalidAt) {
+				current.InvalidAt = a.InvalidAt
+			}
+		}
+		periods = append(periods, current)
+	}
+
+	sort.SliceStable(periods, func(i, j int) bool {
+		a, b := periods[i], periods[j]
+		if !a.ValidFrom.Equal(b.ValidFrom) {
+			return a.ValidFrom.After(b.ValidFrom)
+		}
+		if a.SourceName != b.SourceName {
+			return a.SourceName < b.SourceName
+		}
+		if a.Predicate != b.Predicate {
+			return a.Predicate < b.Predicate
+		}
+		if a.TargetName != b.TargetName {
+			return a.TargetName < b.TargetName
+		}
+		return a.ID < b.ID
+	})
+	return periods
+}

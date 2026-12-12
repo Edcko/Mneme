@@ -126,7 +126,8 @@ func (s *Service) Resolve(ctx context.Context, project, ref string) (graph.Entit
 	return graph.Entity{}, &AmbiguousError{Ref: ref, Candidates: candidates}
 }
 
-// Entity returns an entity with its active relations and its evidence.
+// Entity returns an entity with the facts that hold about it now, each one
+// once however many memories assert it, and its evidence.
 func (s *Service) Entity(ctx context.Context, id int64) (EntityDetail, error) {
 	e, err := s.r.Entity(ctx, id)
 	if err != nil {
@@ -140,24 +141,29 @@ func (s *Service) Entity(ctx context.Context, id int64) (EntityDetail, error) {
 	if err != nil {
 		return EntityDetail{}, err
 	}
-	return EntityDetail{Entity: e, Relations: relations, Evidence: evidence}, nil
+	return EntityDetail{Entity: e, Relations: facts(relations), Evidence: evidence}, nil
 }
 
-// History returns every relation that ever touched the entity, including the
-// invalidated ones, most recent first.
+// History returns every period in which a fact about the entity held,
+// including the ones that ended, most recent first. A fact that stopped being
+// asserted and was asserted again later has one period for each time.
 func (s *Service) History(ctx context.Context, id int64) ([]graph.Relation, error) {
 	if _, err := s.r.Entity(ctx, id); err != nil {
 		return nil, err
 	}
-	return s.r.RelationsOf(ctx, []int64{id}, true)
+	assertions, err := s.r.RelationsOf(ctx, []int64{id}, true)
+	if err != nil {
+		return nil, err
+	}
+	return facts(assertions), nil
 }
 
 // Traverse walks the active relations around seed, in both directions, up to
 // depth hops and maxNodes nodes. Non-positive values select the defaults and
 // large ones are capped.
 //
-// Nodes come ordered by depth and then by mentions. Relations are the active
-// ones whose two endpoints are part of the result.
+// Nodes come ordered by depth and then by mentions. Relations are the facts
+// that hold now between two nodes of the result, each one once.
 func (s *Service) Traverse(ctx context.Context, seed int64, depth, maxNodes int) (graph.Neighborhood, error) {
 	depth = clamp(depth, DefaultDepth, MaxDepth)
 	maxNodes = clamp(maxNodes, DefaultMaxNodes, MaxNodes)
@@ -217,13 +223,15 @@ func (s *Service) Traverse(ctx context.Context, seed int64, depth, maxNodes int)
 	if err != nil {
 		return graph.Neighborhood{}, err
 	}
+	var inside []graph.Relation
 	for _, rel := range relations {
 		_, hasSource := depthOf[rel.SourceID]
 		_, hasTarget := depthOf[rel.TargetID]
 		if hasSource && hasTarget {
-			n.Relations = append(n.Relations, rel)
+			inside = append(inside, rel)
 		}
 	}
+	n.Relations = facts(inside)
 	return n, nil
 }
 
