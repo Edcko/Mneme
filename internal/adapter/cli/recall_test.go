@@ -498,6 +498,29 @@ func TestRecallTextPrintsMemoriesBySource(t *testing.T) {
 	}
 }
 
+// A journal memory has no number, and neither has the note it replaced.
+func TestRecallTextPrintsAReplacedNoteWithoutANumber(t *testing.T) {
+	h, r := windowHarness()
+	r.out = recall.Answer{
+		Memories: []recall.Memory{
+			{ID: "journal:note:b", Title: "navegador", Type: "note", Source: "journal",
+				UpdatedAt: day(2026, 12, 12), Excerpt: "Ahora uso Firefox",
+				Replaces: []recall.Reference{{Title: "navegador"}}},
+			{ID: "obs-8", Ref: 8, Title: "New plan", Type: "decision", Source: "engram",
+				UpdatedAt: day(2026, 12, 12), Replaces: []recall.Reference{{Ref: 3, Title: "Old plan"}}},
+		},
+	}
+	if code := h.run("recall", "navegador"); code != 0 {
+		t.Fatalf("code = %d, stderr %q", code, h.stderr.String())
+	}
+	want := "\nmemories:\n" +
+		"  note  2026-12-12  navegador\n    Ahora uso Firefox\n    replaces navegador\n" +
+		"  #8  decision  2026-12-12  New plan\n    replaces #3 Old plan\n"
+	if h.stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", h.stdout.String(), want)
+	}
+}
+
 func TestRecallHelpNamesTheNewOptions(t *testing.T) {
 	h := newHarness()
 	h.run("help")

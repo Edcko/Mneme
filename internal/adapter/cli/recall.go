@@ -176,6 +176,11 @@ func (a *App) printAnswer(ans recall.Answer) {
 			fmt.Fprintf(a.Stdout, "    %s\n", m.Excerpt)
 		}
 		for _, r := range m.Replaces {
+			// What a journal memory replaced is a journal memory: no number.
+			if m.Source == graph.SourceJournal {
+				fmt.Fprintf(a.Stdout, "    replaces %s\n", r.Title)
+				continue
+			}
 			fmt.Fprintf(a.Stdout, "    replaces #%d %s\n", r.Ref, r.Title)
 		}
 		for _, l := range m.Links {
