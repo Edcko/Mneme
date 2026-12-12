@@ -66,8 +66,11 @@ For a client that reads an `mcpServers` map, such as a project `.mcp.json`:
 | `graph_status` | How big is the graph and when was it last refreshed? |
 
 The server refreshes the graph from engram before answering when the last
-refresh is older than one minute, so agents never have to run `ingest`. Evidence
-is returned as engram observation ids; fetch the text with engram's
+refresh is older than one minute, so agents never have to run `ingest`. Run
+`mneme ingest` once before the first session: building the graph from scratch
+takes much longer than a refresh, and the first tool call would wait for it.
+
+Evidence is returned as engram observation ids; fetch the text with engram's
 `mem_get_observation`.
 
 ## Configuration
