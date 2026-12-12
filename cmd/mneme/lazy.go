@@ -165,8 +165,9 @@ func (l lazyIngester) Run(ctx context.Context, o ingest.Options) (ingest.Report,
 
 func (l lazyRecaller) Recall(ctx context.Context, req recall.Request) (recall.Answer, error) {
 	// A question with nothing to search for is a usage error and, like every
-	// other one, must not create the data directory.
-	if !recall.Searchable(req.Question) {
+	// other one, must not create the data directory. A request that lists by
+	// time or by source needs no question.
+	if !recall.Searchable(req.Question) && !req.Listing() {
 		return recall.Answer{}, recall.ErrNoTerms
 	}
 	if _, _, err := l.g.services(); err != nil {

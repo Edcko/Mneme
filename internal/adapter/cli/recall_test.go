@@ -301,7 +301,7 @@ func TestHelpListsRecall(t *testing.T) {
 	h.run("help")
 	contains(t, "help", h.stdout.String(),
 		"Answer a question from the graph and the memories",
-		"mneme recall [--project P] [--limit N] [--json] [--max-age DURATION] [--no-refresh] [--] <question...>")
+		"mneme recall [--project P] [--since T] [--until T] [--source S] [--limit N] [--json] [--max-age DURATION] [--no-refresh] [--] [question...]")
 
 	h, r := recallHarness()
 	if code := h.run("recall", "--help"); code != 0 {
@@ -311,4 +311,154 @@ func TestHelpListsRecall(t *testing.T) {
 	if r.called {
 		t.Error("recaller was called")
 	}
+}
+
+// The window and the source of recall.
+
+var fixedNow = time.Date(2026, 12, 12, 15, 0, 0, 0, time.FixedZone("CST", -6*3600))
+
+func windowHarness() (*harness, *fakeRecaller) {
+	h, r := recallHarness()
+	h.app.Now = func() time.Time { return fixedNow }
+	return h, r
+}
+
+func TestRecallReadsTheWindowAndTheSource(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         []string
+		since, until time.Time
+		source       string
+	}{
+		{"span", []string{"--since", "2h", "x"}, fixedNow.Add(-2 * time.Hour), time.Time{}, ""},
+		{"date since is the first instant", []string{"--since", "2026-12-11", "x"},
+			time.Date(2026, 12, 11, 0, 0, 0, 0, fixedNow.Location()), time.Time{}, ""},
+		{"date until is the last instant", []string{"--until=2026-12-11", "x"}, time.Time{},
+			time.Date(2026, 12, 11, 23, 59, 59, 999999999, fixedNow.Location()), ""},
+		{"rfc 3339", []string{"--since", "2026-12-11T08:30:00-06:00", "--until", "2026-12-12T08:30:00-06:00", "x"},
+			time.Date(2026, 12, 11, 14, 30, 0, 0, time.UTC), time.Date(2026, 12, 12, 14, 30, 0, 0, time.UTC), ""},
+		{"source", []string{"--source", "journal", "x"}, time.Time{}, time.Time{}, "journal"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, r := windowHarness()
+			if code := h.run(append([]string{"recall"}, tt.args...)...); code != 0 {
+				t.Fatalf("code = %d, stderr %q", code, h.stderr.String())
+			}
+			if !r.req.Since.Equal(tt.since) || !r.req.Until.Equal(tt.until) || r.req.Source != tt.source {
+				t.Errorf("request = %+v, want since %v until %v source %q", r.req, tt.since, tt.until, tt.source)
+			}
+		})
+	}
+}
+
+func TestRecallWindowErrorsNameTheOption(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"bad since", []string{"--since", "soon", "x"}, "--since"},
+		{"bad until", []string{"--until", "2026-13-40", "x"}, "--until"},
+		{"since after until", []string{"--since", "2026-12-11", "--until", "2026-12-10", "x"}, "--since"},
+		{"unknown source", []string{"--source", "email", "x"}, "--source"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, r := windowHarness()
+			if code := h.run(append([]string{"recall"}, tt.args...)...); code != 2 {
+				t.Errorf("code = %d, want 2", code)
+			}
+			if h.stdout.Len() != 0 {
+				t.Errorf("stdout = %q", h.stdout.String())
+			}
+			contains(t, "stderr", h.stderr.String(), tt.want, "mneme help")
+			if r.called {
+				t.Error("recaller was called")
+			}
+		})
+	}
+	h, _ := windowHarness()
+	h.run("recall", "--since", "soon", "x")
+	contains(t, "stderr", h.stderr.String(), "2h", "2026-12-11", "T")
+}
+
+func TestRecallQuestionMayBeMissingWithTheNewOptions(t *testing.T) {
+	for _, args := range [][]string{{"--since", "2h"}, {"--until", "2026-12-11"}, {"--source", "engram"}} {
+		h, r := windowHarness()
+		if code := h.run(append([]string{"recall"}, args...)...); code != 0 {
+			t.Fatalf("%v: code = %d, stderr %q", args, code, h.stderr.String())
+		}
+		if !r.called || r.req.Question != "" {
+			t.Errorf("%v: request = %+v", args, r.req)
+		}
+	}
+	// Without them the question is still required.
+	h, r := windowHarness()
+	if code := h.run("recall", "--limit", "3"); code != 2 {
+		t.Errorf("code = %d, want 2", code)
+	}
+	contains(t, "stderr", h.stderr.String(), "missing question")
+	if r.called {
+		t.Error("recaller was called")
+	}
+}
+
+func TestRecallUsesTheClockWhenNowIsNil(t *testing.T) {
+	h, r := recallHarness()
+	before := time.Now()
+	if code := h.run("recall", "--since", "1h"); code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	if r.req.Since.Before(before.Add(-time.Hour)) || r.req.Since.After(time.Now().Add(-time.Hour)) {
+		t.Errorf("since = %v", r.req.Since)
+	}
+}
+
+func TestRecallJSONCarriesTheNewFields(t *testing.T) {
+	since := fixedNow.Add(-2 * time.Hour).UTC()
+	h, r := windowHarness()
+	r.out = recall.Answer{
+		Question: "", Since: &since, Source: "journal",
+		Memories: []recall.Memory{{ID: "journal:turn:a", Title: "safe", Source: "journal", Private: true, UpdatedAt: day(2026, 12, 12)}},
+	}
+	if code := h.run("recall", "--json", "--since", "2h", "--source", "journal"); code != 0 {
+		t.Fatalf("code = %d, stderr %q", code, h.stderr.String())
+	}
+	contains(t, "stdout", h.stdout.String(), `"since":"2026-12-12T19:00:00Z"`, `"source":"journal"`, `"private":true`)
+}
+
+func TestRecallTextPrintsMemoriesBySource(t *testing.T) {
+	h, r := windowHarness()
+	r.out = recall.Answer{
+		Memories: []recall.Memory{
+			{ID: "obs-1", Ref: 7, Title: "From engram", Type: "decision", Project: "mneme", Source: "engram",
+				UpdatedAt: day(2026, 12, 12), Excerpt: "text"},
+			{ID: "journal:turn:a", Title: "sube el volumen", Type: "action", Source: "journal",
+				UpdatedAt: day(2026, 12, 12), Excerpt: "heard: sube el volumen"},
+			{ID: "journal:turn:b", Title: "Mensaje enviado a una sesión", Type: "action", Source: "journal", Private: true,
+				UpdatedAt: day(2026, 12, 12), Excerpt: "heard: secret"},
+		},
+	}
+	if code := h.run("recall", "--source", "journal"); code != 0 {
+		t.Fatalf("code = %d, stderr %q", code, h.stderr.String())
+	}
+	want := "\nmemories:\n" +
+		"  #7  decision  mneme  2026-12-12  From engram\n    text\n" +
+		"  action  2026-12-12  sube el volumen\n    heard: sube el volumen\n" +
+		"  action  2026-12-12  Mensaje enviado a una sesión (private)\n    heard: secret\n"
+	if h.stdout.String() != want {
+		t.Errorf("stdout = %q, want %q", h.stdout.String(), want)
+	}
+}
+
+func TestRecallHelpNamesTheNewOptions(t *testing.T) {
+	h := newHarness()
+	h.run("help")
+	contains(t, "help", h.stdout.String(),
+		"--since", "--until", "--source",
+		"--since 2h", "--until 2026-12-11", "--source journal",
+		"question may be left out",
+		"private",
+		"The journal is reachable only through 'mneme recall' on this machine.")
 }

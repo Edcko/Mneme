@@ -9,11 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Edcko/Mneme/internal/graph"
 	"github.com/Edcko/Mneme/internal/recall"
 )
 
 func (a *App) recall(ctx context.Context, args []string) int {
-	var project string
+	var project, since, until, source string
 	var limit int
 	var asJSON, noRefresh bool
 	maxAge := recall.DefaultMaxAge.String()
@@ -28,6 +29,9 @@ func (a *App) recall(ctx context.Context, args []string) int {
 	}
 	words, code, ok := a.parse("recall", args, 0, len(args), func(fs *flag.FlagSet) {
 		fs.StringVar(&project, "project", "", "")
+		fs.StringVar(&since, "since", "", "")
+		fs.StringVar(&until, "until", "", "")
+		fs.StringVar(&source, "source", "", "")
 		fs.IntVar(&limit, "limit", recall.DefaultLimit, "")
 		fs.BoolVar(&asJSON, "json", false, "")
 		fs.StringVar(&maxAge, "max-age", maxAge, "")
@@ -43,20 +47,40 @@ func (a *App) recall(ctx context.Context, args []string) int {
 	case age < 0:
 		return a.usageError("recall: invalid --max-age %q: it must not be negative", maxAge)
 	}
-	question := strings.TrimSpace(strings.Join(append(words, tail...), " "))
-	if question == "" {
+	req := recall.Request{
+		Project: project,
+		Limit:   limit,
+		Refresh: !noRefresh,
+		MaxAge:  age,
+	}
+	now := a.now()
+	if since != "" {
+		if req.Since, err = recall.ParseMoment(since, now, false); err != nil {
+			return a.momentError("--since", since, err)
+		}
+	}
+	if until != "" {
+		if req.Until, err = recall.ParseMoment(until, now, true); err != nil {
+			return a.momentError("--until", until, err)
+		}
+	}
+	if !req.Since.IsZero() && !req.Until.IsZero() && req.Since.After(req.Until) {
+		return a.usageError("recall: --since %q is later than --until %q", since, until)
+	}
+	switch source {
+	case "", graph.SourceEngram, graph.SourceJournal:
+		req.Source = source
+	default:
+		return a.usageError("recall: invalid --source %q: use %s or %s", source, graph.SourceEngram, graph.SourceJournal)
+	}
+	req.Question = strings.TrimSpace(strings.Join(append(words, tail...), " "))
+	if req.Question == "" && !req.Listing() {
 		return a.usageError("recall: missing question (usage: mneme %s)", syntaxOf("recall"))
 	}
 	if a.Recaller == nil {
 		return a.fail("recall is not available in this build")
 	}
-	ans, err := a.Recaller.Recall(ctx, recall.Request{
-		Question: question,
-		Project:  project,
-		Limit:    limit,
-		Refresh:  !noRefresh,
-		MaxAge:   age,
-	})
+	ans, err := a.Recaller.Recall(ctx, req)
 	switch {
 	case errors.Is(err, recall.ErrNoTerms):
 		return a.usageError("recall: the question has no words to search for; ask with more specific words")
@@ -76,6 +100,11 @@ func (a *App) recall(ctx context.Context, args []string) int {
 		fmt.Fprintf(a.Stderr, "mneme: warning: %s\n", w)
 	}
 	return exitOK
+}
+
+// momentError reports a --since or --until that is not a moment.
+func (a *App) momentError(option, text string, err error) int {
+	return a.usageError("recall: invalid %s %q: %s", option, text, strings.TrimPrefix(err.Error(), "recall: "))
 }
 
 // printAnswer writes an answer as text for people.
@@ -107,14 +136,22 @@ func (a *App) printAnswer(ans recall.Answer) {
 	}
 	fmt.Fprintln(a.Stdout, "\nmemories:")
 	for _, m := range ans.Memories {
-		fields := []string{fmt.Sprintf("#%d", m.Ref)}
+		// A journal memory has no number.
+		var fields []string
+		if m.Source != graph.SourceJournal {
+			fields = append(fields, fmt.Sprintf("#%d", m.Ref))
+		}
 		if m.Type != "" {
 			fields = append(fields, m.Type)
 		}
 		if m.Project != "" {
 			fields = append(fields, m.Project)
 		}
-		fields = append(fields, date(m.UpdatedAt), m.Title)
+		title := m.Title
+		if m.Private {
+			title += " (private)"
+		}
+		fields = append(fields, date(m.UpdatedAt), title)
 		fmt.Fprintf(a.Stdout, "  %s\n", strings.Join(fields, "  "))
 		if m.Excerpt != "" {
 			fmt.Fprintf(a.Stdout, "    %s\n", m.Excerpt)

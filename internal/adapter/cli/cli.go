@@ -10,6 +10,7 @@ import (
 	"io"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/Edcko/Mneme/internal/graph"
 	"github.com/Edcko/Mneme/internal/ingest"
@@ -52,7 +53,13 @@ const (
 type App struct {
 	Queries  Queries
 	Ingester Ingester
-	Recaller Recaller
+	// Journal ingests the journal, the second source; nil when there is none.
+	Journal Ingester
+	// JournalActive reports whether the journal takes part in an ingestion:
+	// its directory exists, or the graph still holds memories of it, which a
+	// run then retires. Nil means it always does.
+	JournalActive func(ctx context.Context) (bool, error)
+	Recaller      Recaller
 	// ServeMCP runs the MCP server until ctx ends; nil means unavailable.
 	ServeMCP func(ctx context.Context) error
 	// RunTUI runs the terminal UI; nil means unavailable.
@@ -60,8 +67,19 @@ type App struct {
 	Version string
 	// Environment lists the variables the program reads, for the help.
 	Environment []Setting
-	Stdout      io.Writer
-	Stderr      io.Writer
+	// Now is the clock that spans and dates are read against; nil means
+	// time.Now. Tests set it.
+	Now    func() time.Time
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+// now reads the clock of the app.
+func (a *App) now() time.Time {
+	if a.Now == nil {
+		return time.Now()
+	}
+	return a.Now()
 }
 
 // Setting documents one environment variable in the help.
@@ -85,7 +103,7 @@ func init() {
 	commands = []command{
 		{"ingest", "ingest [--project P] [--allow-empty]", "Refresh the graph from the memory source", (*App).ingest},
 		{"search", "search [text...] [--project P] [--type T] [--limit N]", "List entities, most mentioned first", (*App).search},
-		{"recall", "recall [--project P] [--limit N] [--json] [--max-age DURATION] [--no-refresh] [--] <question...>", "Answer a question from the graph and the memories", (*App).recall},
+		{"recall", "recall [--project P] [--since T] [--until T] [--source S] [--limit N] [--json] [--max-age DURATION] [--no-refresh] [--] [question...]", "Answer a question from the graph and the memories, or list them by time and source", (*App).recall},
 		{"entity", "entity <ref> [--project P]", "Show an entity, its relations and its evidence", (*App).entity},
 		{"traverse", "traverse <ref> [--project P] [--depth N] [--max-nodes N]", "Walk the neighborhood of an entity", (*App).traverse},
 		{"history", "history <ref> [--project P]", "Show every relation an entity ever had", (*App).history},
@@ -130,6 +148,7 @@ func (a *App) usageText() string {
 	for _, c := range commands {
 		fmt.Fprintf(&b, "  mneme %s\n", c.syntax)
 	}
+	b.WriteString(notesText)
 	if len(a.Environment) > 0 {
 		b.WriteString("\nEnvironment:\n")
 		env := newTable(&b)
@@ -140,6 +159,34 @@ func (a *App) usageText() string {
 	}
 	return b.String()
 }
+
+// notesText explains what the syntax lines cannot: how recall reads a moment,
+// and what the journal is.
+const notesText = `
+Recall by time and by source:
+  --since T   only memories from T on
+  --until T   only memories up to T
+  --source S  only memories of one source: engram or journal
+  T is a span before now (30m, 2h, 3d, 1w), a date (2026-12-11; with --until, the end of
+  that day) or an RFC 3339 time (2026-12-11T08:30:00-06:00).
+  With any of the three the question may be left out: the memories in scope are listed,
+  newest first, up to --limit.
+  Examples: mneme recall --since 2h
+            mneme recall --until 2026-12-11 deploy
+            mneme recall --source journal --since 1d
+
+Journal:
+  The journal is the private record the assistant Akroa keeps of what it heard, what it
+  did and what it was asked to remember. It is a second source next to engram: 'mneme
+  ingest' and 'mneme recall' read it. 'mneme ingest --project P' leaves it out, because
+  the journal has no projects. When engram is not installed and there is a journal, that
+  is a warning and not an error.
+  A private memory holds text that must not leave this machine: its title is a safe line,
+  and its text is shown only by 'mneme recall'.
+  The journal is reachable only through 'mneme recall' on this machine.
+  The graph keeps a copy of the journal's text. Deleting journal files, or the whole
+  directory, removes their memories from the graph the next time the journal is read.
+`
 
 func (a *App) help(_ context.Context, _ []string) int {
 	fmt.Fprint(a.Stdout, a.usageText())
@@ -263,13 +310,56 @@ func (a *App) ingest(ctx context.Context, args []string) int {
 	if !ok {
 		return code
 	}
+	// The journal has no projects, so a project leaves it out.
+	journal := a.Journal != nil && o.Project == ""
+	if journal && a.JournalActive != nil {
+		active, err := a.JournalActive(ctx)
+		if err != nil {
+			return a.fail("%v", err)
+		}
+		journal = active
+	}
+	if !journal {
+		r, err := a.Ingester.Run(ctx, o)
+		return a.finishIngest(r, err, "")
+	}
+	var engram int
 	r, err := a.Ingester.Run(ctx, o)
+	if errors.Is(err, ingest.ErrSourceUnavailable) {
+		// Another source exists, so a missing engram is not a failure.
+		fmt.Fprintf(a.Stderr, "mneme: warning: %v\n", err)
+	} else {
+		engram = a.finishIngest(r, err, "engram:")
+	}
+	// The journal runs whatever engram's outcome was; it has no snapshot that
+	// could be taken for an empty one by mistake.
+	jr, jerr := a.Journal.Run(ctx, ingest.Options{AllowEmpty: true})
+	second := a.finishIngest(jr, jerr, "journal:")
+	if engram != exitOK {
+		return engram
+	}
+	return second
+}
+
+// finishIngest prints the outcome of one run, under heading when it is not
+// empty: its report, the warnings after it and any failure. It returns the
+// exit status of that run.
+func (a *App) finishIngest(r ingest.Report, err error, heading string) int {
+	report := func() {
+		if heading != "" {
+			fmt.Fprintln(a.Stdout, heading)
+		}
+		a.printReport(r)
+		for _, w := range r.Warnings {
+			fmt.Fprintf(a.Stderr, "mneme: warning: %s\n", w)
+		}
+	}
 	switch {
 	case err == nil:
-		a.printReport(r)
+		report()
 		return exitOK
 	case errors.Is(err, ingest.ErrPartial):
-		a.printReport(r)
+		report()
 		fmt.Fprintf(a.Stderr, "mneme: %d memories could not be ingested:\n", r.Failed)
 		for _, f := range r.Failures {
 			fmt.Fprintf(a.Stderr, "  %s\n", f)
