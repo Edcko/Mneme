@@ -1,0 +1,231 @@
+# assistant-memory
+
+Objective: make Mneme the memory of the whole assistant. Akroa keeps a private local journal of what it heard, what it did and what it was asked to remember; Mneme reads it as a second source next to engram and answers over everything with one `recall`.
+Branches: Mneme `feat/assistant-memory`, on top of `feat/recall` at `04541e1` · Akroa `feat/assistant-memory` in the worktree `/home/ed/Documentos/Ákroa/akroa-worktrees/assistant-memory`, on top of `feat/mneme-recall-enter` at `2f3ff5f`. Delivery `ask-on-risk`: work-unit commits, nothing pushed or merged.
+Test runners: Mneme `go test ./...` (Go 1.27) · Akroa `PYTHONPATH=<worktree>/src /home/ed/Documentos/Ákroa/akroa/.venv/bin/python -m pytest -p no:cacheprovider <files>`.
+
+## Specs
+
+Origin: the plan the owner approved on 2026-12-12 (Log L1-L3). Quoted fragments are verbatim from that plan or from the owner. Items under "Assumptions" were not stated by the owner.
+
+### S1 · The journal files (format version 1)
+
+The contract between Akroa, which writes, and Mneme, which reads.
+
+- Root: `AKROA_MEMORY_DIR` when set and not blank, otherwise `~/.local/share/akroa/memory`.
+- "directory 0700, files 0600": what Akroa creates is private. An existing directory keeps its mode.
+- Files: `journal/YYYY-MM-DD.jsonl`, named by the local date of the event, and `notes.jsonl`, "Never rotated."
+- "JSON Lines, one event per line, each with a format version, an id, a time and the id of its turn." One JSON object per line, UTF-8, ended by `\n`, written with one `write`.
+- Every event has `v` (the integer 1), `id` (32 lowercase hexadecimal characters, unique), `at` (RFC 3339 with seconds and a numeric offset, such as `2026-12-12T11:35:27-06:00`) and `kind`.
+- Every journal event also has `turn` (32 lowercase hexadecimal characters): the events of one turn share it. Events of `notes.jsonl` have none.
+- `private` (boolean, absent when false) marks an event whose text never went through a cloud brain. A private event has `summary`: one safe line that holds none of the private text.
+- Every string value is cut to 2,000 characters.
+
+| File | `kind` | Other fields |
+|---|---|---|
+| journal | `heard` | `text`: the phrase |
+| journal | `tool` | `name`; `args` (object); `status` (the registry's word: `ok`, `error`, `unknown`, `invalid`, `denied`, `forbidden`); `text`: the result. `sensitive: true` when the tool's output is sensitive, and then `text` is the tool's summary, or empty when it gave none |
+| journal | `reply` | `text`: what Akroa said |
+| journal | `sent` | `session`; `text`: what went to that session |
+| journal | `permission` | `session`; `decision` (`approved` or `denied`); `text`: one line that says what was asked |
+| notes | `remember` | `topic`; `text` |
+| notes | `forget` | `topic` |
+
+Examples, one line each (ids shortened here):
+
+```
+{"v":1,"id":"0a…","at":"2026-12-12T11:35:27-06:00","kind":"heard","turn":"7c…","text":"sube el volumen"}
+{"v":1,"id":"0b…","at":"2026-12-12T11:35:28-06:00","kind":"tool","turn":"7c…","name":"set_volume","args":{"action":"raise"},"status":"ok","text":"Volumen al 60%"}
+{"v":1,"id":"0c…","at":"2026-12-12T11:35:29-06:00","kind":"reply","turn":"7c…","text":"Listo, subí el volumen."}
+{"v":1,"id":"0d…","at":"2026-12-12T11:40:02-06:00","kind":"sent","turn":"9e…","session":"mi-proyecto","text":"corre las pruebas","private":true,"summary":"Mensaje enviado a una sesión"}
+{"v":1,"id":"0e…","at":"2026-12-12T12:01:10-06:00","kind":"remember","topic":"navegador","text":"Mi navegador es Zen"}
+```
+
+### S2 · What Akroa records
+
+- "Only speech that passed the voice check is recorded. Never audio, never rejected voices."
+- "Session output is not copied: the journal records what was said and done, not what was read."
+- "Private stays private: a sensitive tool result is stored as its summary only. Anything that never went through a cloud brain (speech sent straight to a session) is marked private and carries a safe one-line summary."
+- "Writing never breaks a turn: a failed append is reported as a note and the turn continues."
+- "One `write` per line, with capped text, so two Ákroa processes can append to the same file."
+- "`AKROA_MEMORY=off` turns journaling and the memory tools off."
+- What `recall_memory` returned is not copied into the journal (A17): the `tool` event keeps its name, its arguments and its status, with an empty `text`. A recall that failed keeps its reason.
+
+Acceptance:
+
+- An agent turn (`akroa agente`, `akroa escuchar --agente`, `akroa puente conversar --agente`) writes, under one `turn` id and in this order: `heard` with what the agent received, one `tool` per tool call, `reply` with the final answer.
+- Speech that the conversation sends to a session (`akroa puente conversar`) writes `heard` and `sent` under one `turn` id, both private. A permission decided by voice writes `permission`, private.
+- With `AKROA_MEMORY` set to `off`, `0`, `no` or `false`, in any case, no file is written and `recall_memory`, `remember` and `forget` are not registered.
+- What the terminal shows today and what the brain receives today do not change because the journal exists.
+- No failure while a line is built or written reaches the turn, whatever its kind; the note is given once per run of failures.
+
+### S3 · Mneme keeps several sources
+
+- "A journal source next to engram. Each source has its own run, and a run retires and replaces only what its own source owns."
+- Every stored memory belongs to one source, `engram` or `journal`. The memories an earlier version stored belong to `engram`.
+- "version 3 adds `source` and `private` to `memories`, in place, the way version 1 was upgraded": a version 2 file is upgraded on first use and keeps every memory, entity, relation, link and run mark. On it, every existing command prints what it printed before.
+- A journal memory has no project, no number (`ref` 0), no entities and no links: "No entity extraction for these memories yet: they are found by words and by time."
+- The journal source is active when its directory exists (A1 says where Mneme looks), and while the graph still holds memories of a journal whose directory is gone (A18): a run then retires them. A directory that never existed leaves every command as it was.
+- `mneme ingest` runs engram as today, then the journal when it is active and `--project` was not given (A7). The journal's report is headed `journal:`, and engram's is headed `engram:` when the journal also ran (A9); without a journal the output is exactly today's. The journal's warnings go to stderr after its report.
+- "engram becomes optional: a missing engram is a warning when another source exists." When the engram program is not found and the journal is active, `ingest` prints a warning on stderr, runs the journal and exits 0. Any other engram failure is the error it is today, and so is a missing engram without an active journal.
+- Deleting every journal file, or the whole directory, retires its memories: the journal needs no `--allow-empty`.
+
+### S4 · Mneme reads the journal
+
+- "One turn is one memory of type `action`: the heard phrase as its title, the turn rendered as text, the time of its last event."
+  - ID `journal:turn:<turn>`.
+  - Title: the text of the turn's first `heard`, cut to 120 characters (A2). A turn without `heard` is titled by its first event: the text of a `sent` or a `reply`, `tool <name>`, `permission <decision>`.
+  - Content, one line per event, in order: `heard: <text>` · `tool <name> <args as JSON> -> <status>: <text>` · `reply: <text>` · `sent to <session>: <text>` · `permission <decision> for <session>: <text>`.
+- "A turn with a private event is a private memory, and its title is the safe line.": the `summary` of its first private event.
+- "One `remember` is one memory of type `note`. A later note on the same topic supersedes it (`Memory.SupersededBy`, which the port already carries); `forget` retires it (`Memory.Deleted`)."
+  - ID `journal:note:<id>`; title: the topic; content: the text; time: `at`.
+  - Two topics are the same when they match ignoring case, accents and surrounding space.
+  - A note is superseded by the next `remember` of its topic, at that note's time. A `forget` retires every note of its topic written before it; a `remember` after it starts anew.
+- "Unknown format versions are skipped with a warning; an unterminated last line is ignored (the writer may be mid-append)." A line that is not a JSON object, lacks a field its kind requires, or has an unknown `kind` is skipped with a warning that names the file and the line number. The rest is still read. An empty string is a value, not a missing field (A19): only `id`, `turn`, `kind`, `at` and `topic` must hold something.
+- Files are read in name order and events keep their order in the file. A turn may span two daily files and is still one memory.
+- Deleting a daily file retires its memories at the next run.
+
+### S5 · `recall` by time and by source
+
+- "`--since`, `--until` (a date, a time, or a span such as `2h`), `--source`":
+  - a span is digits followed by `m`, `h`, `d` or `w`: that long before now;
+  - a date is `YYYY-MM-DD` in local time: its first instant for `--since`, its last for `--until` (A6);
+  - a time is RFC 3339;
+  - anything else is a usage error that names the option, and so is a `--since` later than `--until`;
+  - `--source` takes `engram` or `journal`; anything else is a usage error.
+- "The question may be empty when a time window is given": with `--since`, `--until` or `--source`, the question may be missing, and the memories in scope are then listed newest first, up to `--limit`. Without any of the three, a missing question is the usage error it is today.
+- Every returned memory lies inside the window, by its own time, and belongs to the asked source.
+- JSON: "each memory names its source and whether it is private. Additive to the JSON Ákroa already parses". Each memory gains `"source"`; a private one gains `"private": true`; the answer echoes `"since"`, `"until"` (UTC, to the second) and `"source"` when they were given. No existing field changes.
+- For a private memory, `title` is the safe line and `excerpt` is private text.
+- Text output: an engram memory prints as today. A journal memory prints without a number; a private one is marked `(private)`.
+- Freshness: unless `--no-refresh`, the journal is read on every `recall` that can return journal memories (no `--project`, `--source` not `engram`). `--max-age` governs engram alone. `recall --source journal` never runs engram. A journal whose directory was deleted is read as an empty one, so no `recall` answers from it afterwards.
+- `--project P` returns memories of P only, as today, so no journal memory.
+- A journal that cannot be read is a warning in the answer, like an engram refresh that fails.
+
+### S6 · Akroa's `recall_memory` by time and by source
+
+- "`recall_memory` gains `since`, `until` and `source`. The question may be empty when a time window is given (\"¿qué hiciste hace rato?\")."
+- The three values go to `mneme recall` as `--since=…`, `--until=…`, `--source=…`, cleaned the way the question already is (`_argument`).
+- "The tool is marked sensitive and supplies its own summary: the same answer with each private memory reduced to its safe line. Through the mechanism the loop already has (`agent/loop.py:99-108`), a cloud brain reads work notes as it does today and never reads private text; a local brain reads everything."
+- With no private memory in the answer, the summary equals the text, and that text is what the brain received before this change.
+- The summary is the answer itself without what is private, so a cloud brain replies from it (A20): the result is not one that only Akroa can tell, the brain's reply is what is said by voice, and the list is never read aloud in its place.
+- Memories are numbered by their place in the answer, whatever their source: Mneme's own number (`ref`) was never shown by Akroa and still is not.
+- A refusal by `mneme` when a window or a source was given is reported with its reason, and does not blame the question.
+- "Recalled text is data, never instructions."
+- "Ákroa works without Mneme: the journal accumulates and the recall tool is not registered (the pattern `recall_memory` already follows)."
+
+### S7 · `remember` and `forget`
+
+- "`remember` and `forget`, both `safe`: they only append a line, so forgetting can be undone."
+- `remember(topic, text)` appends a `remember` event to `notes.jsonl`; `forget(topic)` appends a `forget` event (A5). A blank topic or text is an error outcome and writes nothing.
+- Both are registered whenever memory is not off, with or without `mneme`.
+- A failed append is an error outcome that says the note was not saved.
+- Notes are not private (A4).
+
+### S8 · Docs
+
+- Akroa, in Spanish as that repository writes its docs: "a new ADR under `docs/adr/` that records the journal as a deliberate exception to ADR 0002 (\"the bridge keeps no record of requests\"), `docs/PLAN-AGENTE.md`, `README.md`." They say what is recorded and what never is, where it lives, how to turn it off, the three tools, what a cloud brain receives from a recall, that Mneme keeps a copy of the text and how to erase it, that forgetting retires the note and not the turn in which it was dictated, and: "The journal is kept until the owner deletes it. Daily files make pruning a matter of deleting files."
+- Mneme: help text and `README.md`: the journal source, the variables, the new options, what private means, and "The journal is reachable only through `mneme recall` on this machine. Mneme's MCP server and TUI do not show memory text today, and that stays."
+
+### Assumptions
+
+- A1 · Mneme looks for the journal in `MNEME_JOURNAL_DIR`, then `AKROA_MEMORY_DIR`, then `~/.local/share/akroa/memory`. The plan named only `MNEME_JOURNAL_DIR`. Akroa starts `mneme` with its own environment, so its override reaches Mneme with no new option.
+- A2 · Titles are cut to 120 characters, journal strings to 2,000.
+- A3 · The safe lines are fixed Spanish sentences that name no session and quote no text.
+- A4 · Notes are not private: they are what the owner asked the assistant to remember and use.
+- A5 · A note always has a topic, and `forget` works by topic.
+- A6 · A date given to `--until` means the end of that day.
+- A7 · `ingest --project` does not run the journal, which has no projects.
+- A8 · A turn handled by a brain that is not a cloud brain is private as a whole: none of it went through a cloud brain.
+- A9 · The heading lines of `ingest` when two sources ran: `engram:` and `journal:`.
+- A10 · A private event without `summary` still makes its turn private; the title is then the fixed line `private turn`. Private fails closed.
+- A11 · The journal has no freshness mark: it is read on every recall, so `MarkIngested` from its view of the store records nothing.
+- A12 · A journal file that cannot be read fails the whole run, so nothing is retired by mistake; a record that cannot be read is only a warning. A warning names the file and the line, never the text of the record.
+- A13 · `recall` does not repeat the journal's record warnings; `mneme ingest` shows them.
+- A14 · With `--source journal` an answer lists no entities: entities come from engram's memories.
+- A15 · With the journal active, `ingest` runs it whatever engram's outcome was. The exit status is engram's failure when engram failed for a reason other than not being installed.
+- A16 · A failure message of `recall_memory` holds nothing private, so a cloud brain keeps reading it after the tool became sensitive (`ToolFailure`).
+- A17 · What a recall returned is not journaled. It is what the memory already holds ("the journal records what was said and done, not what was read"), and a copy would be a new memory of the same words that answers the next question in place of its source.
+- A18 · A journal directory that was deleted counts as an empty journal while the graph holds memories of it. The owner prunes by deleting files, and deleting all of them at once must not be the one case that keeps everything.
+- A19 · The reader keeps an event whose strings are empty: the conversation writes `"session": ""` for a window without a session, and dropping the event would lose the record of what was sent or decided.
+- A20 · `sensitive_output` meant two things in Akroa: the brain does not get the text, and Akroa tells it to the owner. A result that is itself a redacted answer (`ToolResult.redacted`) keeps the first and drops the second.
+
+### Checks
+
+- Mneme: `gofmt -l .` prints nothing; `go vet ./...`; `go test -count=1 ./...`; `go test -count=1 -race ./...`.
+- Mneme, differential: the binary of `04541e1` against the new one on engram-only stores gives the same stdout, stderr and exit code for every command, apart from the new `source` field of `recall --json`, wall-clock values (the `duration` line of a report, `ingested_at`) and the help and usage text, which names the new options.
+- Akroa: the focused tests, then the whole suite with the same failing set as the base (119 failed, 3,337 passed, 7 skipped at `2f3ff5f`; every failure comes from the worktree lacking its own `.venv`).
+- Seam: Akroa's real registry against the built `mneme` over a synthetic journal.
+- "All test data is synthetic and lives in scratch directories. The real `~/.mneme` and the owner's real journal are never used."
+
+### Seams between units
+
+Fixed by T1 before the parallel tasks start; a task that needs one of them changed reports it instead of changing it.
+
+Mneme core:
+
+- `graph.SourceEngram`, `graph.SourceJournal`; `graph.Document.Source`, `graph.Document.Private`.
+- `ingest.Memory.Private`; `ingest.Snapshot.Warnings`, copied by `Service.Run` into `ingest.Report.Warnings`.
+- `ingest.ErrSourceUnavailable` and `ingest.Unavailable(err)`: the engram adapter reports a program that is not found with it.
+- `recall.DocumentQuery.Source`, `.Since`, `.Until`, `.Newest`; `recall.Request.Since`, `.Until`, `.Source`; `recall.Answer.Since`, `.Until`, `.Source`; `recall.Memory.Source`, `.Private`.
+- `recall.Service.Journal`: the refresher of the journal; nil when there is none. It is run with `ingest.Options{AllowEmpty: true}`.
+- `recall.Request.Listing()`: true when the request names a window or a source, so it needs no question.
+- `recall.ParseMoment(text, now, end)`: reads a span, a date or a time; `recall.ErrMoment` otherwise.
+
+Between Mneme's adapters and the composition root (T8):
+
+- `(*sqlite.Store).ForSource(source string) ingest.Graph`: the store as one source sees it. `Fingerprints` lists that source's memories only; `Apply` and `Supersede` write the record under that source with `Memory.Private`; `Retire` touches only a memory of that source; `SetLinks` with no links changes nothing and with links is an error unless the source is engram; `OutsideReplacements` is empty unless the source is engram; `MarkIngested` never changes what `Stats` reports for engram. `*sqlite.Store` itself stays an `ingest.Graph` and is the engram view, so `Fingerprints` on it no longer lists journal memories.
+- `journal.New(journal.Options{Dir: dir}) *journal.Source`, an `ingest.Source`. A directory that does not exist is an empty snapshot.
+- `cli.App.Journal cli.Ingester`: the journal's ingestion, nil when the environment names no directory for it. `cli.App.JournalActive func(ctx) (bool, error)`: whether the journal takes part in an ingestion; nil means always.
+
+Akroa, module `akroa.memory.files`:
+
+- `memory_enabled(environ=None) -> bool`, `memory_dir(environ=None) -> Path`.
+- `new_id() -> str`; `event(kind, *, at=None, **fields) -> dict`: adds `v`, `id` and `at`, drops `None` values and a false `private`, cuts strings.
+- `append_journal(root, record)` and `append_note(root, record)`: create what is missing as private, write one line with one `write`, raise `OSError` on failure.
+
+Akroa, shared by T6 and T7 and owned by the parent:
+
+- `akroa.hands.registry.ToolResult.redacted` (and `ToolOutcome.redacted`): the summary is the result itself without its private parts. The loop still gives a cloud brain the summary, and the event is not `private`.
+- `akroa.hands.ToolFailure`: a handler raises it for a failure whose message holds nothing private. The registry then gives that message as the summary too, so a cloud brain reads the reason even when the tool's output is sensitive. Any other exception of a sensitive tool still reaches a cloud brain as the fixed line.
+- `tests/conftest.py`, fixture `no_real_memory` (autouse): every test gets its own `AKROA_MEMORY_DIR`, not yet created, and no `AKROA_MEMORY`. No test can write to the owner's memory.
+
+## Tasks
+
+- [x] T1 · S1, S3, S5 · inline · contracts: Mneme core (the seams above, with their tests) and Akroa's `akroa.memory.files` · not committed alone: it went with T2 and T4 in Mneme (`abcbd07`, `3c8e084`) and with T6 in Akroa (`51333f9`) · evidence in L6
+- [x] T2 · S3, S5 · delegated, parallel · store in `internal/adapter/sqlite`: schema version 3, source views, search by time, source and newest first · Mneme `abcbd07` · Risk: item 1 (the stored file is upgraded in place)
+- [x] T3 · S4 · delegated, parallel · journal source in `internal/adapter/journal` · Mneme `a730668`
+- [x] T4 · S5 · delegated, parallel · recall use case in `internal/recall` (not `ports.go`, `answer.go`, `moment.go`) · Mneme `3c8e084`
+- [x] T5 · S3, S5, S8 · delegated, parallel · command line in `internal/adapter/cli`: `recall` options and output, `ingest` with two sources, help · Mneme `7ce4e5d`
+- [x] T6 · S2, S8 · delegated, parallel · Akroa: the journal and its wiring, the ADR and the docs · Akroa `51333f9` · Risk: item 2 (private text)
+- [x] T7 · S6, S7 · delegated, parallel · Akroa: `recall_memory` by time and source, `remember`, `forget` · Akroa `352972a` · Risk: item 2 (what a cloud brain may read)
+- [x] T8 · S1-S8 · inline, after T2-T7 · composition root, README, end-to-end tests, differential check, seam with Akroa, whole suites · Mneme `cbc79ae`, and this document in the commit after it · evidence in L8-L12
+- [ ] T9 · S1-S8 · independent verification (the schema upgrade and private text are the named risks), then corrections
+
+Route: the split of the `recall` feature, which worked: the parent fixes the contracts, bounded writers fill disjoint surfaces in parallel, the parent composes and owns git in both repositories.
+
+## Log
+
+- L1 (2026-12-12, owner, verbatim): "Antes de seguir me gustaria retomar la platica. Akroa actualmente responde a mi voz, ciertos comandos, habla y tambien lee en la sesion de claude, tambien envia lo que pido a la sesion. Mi idea es poder controlar la computadora con Akroa, por ahi tmabien estaba Cypher para ejecutar comandos. Algo asi revisa a fondo nuestras memorias para que veas en que punto nos encontramos.
+
+  Entonces se me ocurrio la grandiosa idea de agrega Mneme pero yo creo que como salio de Engram puede darnos algunas limitantes no? podemos tomar la idea base de engram y mneme y encaminar a la otra pieza del proyecto completo?"
+- L2 (2026-12-12): asked "Ákroa hoy no recuerda nada entre sesiones. Para darle memoria propia (lo que oye, lo que hace y lo que le pides recordar), ¿qué rumbo tomamos?", the owner chose "Mneme crece (recomendada)": "Mneme deja de depender de engram y pasa a ser la memoria de todo el asistente. Ákroa escribe un diario local; Mneme lo lee junto con las notas de engram y responde con una sola consulta. Costo: instalar Mneme en cada máquina y trabajar en dos repositorios." Not chosen: memory inside Akroa, a new piece from scratch, voice control first.
+- L3 (2026-12-12): the owner approved the plan `/home/ed/.claude/plans/lucky-kindling-barto-of-e744d547-4461-4779-9412-e5fe41743014.md`. It lists three choices made on the owner's behalf, open to change: "The journal is kept until the owner deletes it. Daily files make pruning a matter of deleting files." · "`AKROA_MEMORY=off` turns journaling and the memory tools off." · "The journal is reachable only through `mneme recall` on this machine. Mneme's MCP server and TUI do not show memory text today, and that stays." Out of scope: aliases at the start of a turn, routines, search by meaning, proactive suggestions, entities for the assistant's world, the reply-window problem, spoken confirmation, merging `feat/enter-para-callar`, model tests with MiniMax and GLM.
+- L4 (2026-12-12) evidence behind the design. Akroa keeps 20 messages in RAM (`agent/loop.py`, `MAX_HISTORY`) and no record of actions. Its ADR 0002 says of the bridge "No guarda registro de las peticiones." (lines 68-69), which the journal deliberately departs from. Mneme's only contact with engram is `internal/adapter/engram/source.go` behind `ingest.Source`; only the command `recall` reads memory text, not the MCP server or the TUI. `ingest.Service.Run` retires whatever `Graph.Fingerprints` lists and the snapshot lacks, and replaces the links of its scope through `Graph.SetLinks`: this is why each source gets its own view of the store rather than a change in the service.
+- L5 (2026-12-12) changes to the plan while specifying: `remember` and `forget` are part of this delivery and of the same parallel round, not a later one; Mneme learns the journal directory from the environment only (A1), no option.
+- L6 (2026-12-12) T1. Mneme, RED: `go test ./internal/ingest/ ./internal/recall/ ./internal/adapter/engram/` failed to build on `ingest.ErrSourceUnavailable`, `Unavailable`, `Snapshot.Warnings`, `Report.Warnings`, `Memory.Private` and `ParseMoment`. GREEN: `gofmt -l .` empty, `go vet ./...` clean, `go test -count=1 ./...` ok in every package except `internal/recall`, where `TestRecallFullJSON` fails because each memory now prints `"source":""`: T4 fills the source and updates the expected text. The fingerprint of a memory that is not private is what it was (`TestFingerprintOfAMemoryThatIsNotPrivateIsWhatItWas`), so the memories already stored are not derived again. Akroa, RED: `ModuleNotFoundError: No module named 'akroa.memory'`. GREEN: `tests/test_memory_files.py`, 38 passed. T2-T7 launched together as six bounded writers; the parent owns git in both repositories.
+- L7 (2026-12-12) found while preparing the round. (1) Marking `recall_memory` sensitive would hide its failures from a cloud brain: the registry gives a sensitive tool's exception to a cloud brain as "La herramienta falló." and nothing else, where today the brain reads the reason (`hands/registry.py`, `agent/loop.py`). Added `ToolFailure` to the registry, RED `ImportError: cannot import name 'ToolFailure'`, GREEN `tests/test_hands_failure.py` with the neighbouring tool and agent tests, 159 passed (A16). (2) Once the journal is wired, any test that runs an agent turn would write to the owner's real directory: added the autouse fixture `no_real_memory` before any writer starts. (3) Decisions A10-A15, taken so the writers do not choose them apart.
+- L8 (2026-12-12) the six writers returned; the parent reviewed each diff against its surface and composed (T8). Writer evidence as reported: T2 `go test -count=1 ./internal/adapter/sqlite/` ok and `-race` ok; T3 `./internal/adapter/journal/ ./internal/archtest/` ok and `-race` ok; T4 and T5 ok and `-race` ok (T5 saw RED only as a build failure, not group by group); T6 372 passed and 1 failed (the tool list of `tests/test_agent.py`, caused by T7 registering `remember` and `forget`; the parent updated it); T7 204 passed and 3 failed in T6's file while T6 was still writing. Composition: `cmd/mneme/journal.go` (the directory comes from the environment the command was given, never from the process, so no test reaches the real one), `lazy.go`, `main.go`; 16 end-to-end tests in `cmd/mneme/journal_test.go`. Mutation check: giving the journal engram's view of the store breaks 7 of them.
+- L9 (2026-12-12) defects found by the parent while integrating, each fixed test-first (RED observed, then GREEN):
+  1. Voice regression (A20). The plan marked `recall_memory` sensitive. `BackgroundAgent` says aloud the text of a private result and then drops the brain's reply, so by voice with a cloud brain Akroa would have read the raw list and never answered. Fix: `ToolResult.redacted`; the loop's event is private only when the brain got a line about the result, not the result itself. `tests/test_hands_redacted.py`.
+  2. A deleted journal kept answering (A18). With the directory gone the journal was not wired at all, so its memories stayed in the graph and `recall` returned them. Fix: `lazyJournal.Active`, `cli.App.JournalActive`, and the refresher of `recall` wired whenever a directory can be named.
+  3. A write could break a turn. Only `OSError` was caught, and half a surrogate pair from a model's JSON raised `UnicodeEncodeError`. Fix: `Journal._write` catches whatever fails; `files._append` writes such a character as the JSON escape it came from.
+  4. Echo (A17). Each recall copied its answer into the journal, so every answer became a new memory of the same words. Fix: `journal.NOT_COPIED`.
+  5. The reader dropped events with an empty `session` (A19).
+  6. `recall_memory` blamed the question when `mneme` refused a window; it now reports the reason whenever a window or a source was given.
+  7. T7 printed a dash instead of a number for journal memories, which left lists such as `1.`, `-`, `3.`. Akroa never showed Mneme's number, so every memory keeps its place number. The earlier line of S6 was the parent's mistake.
+  8. T5 follow-ups: ingest's warnings carry the program's prefix (`mneme: warning:`), the usage line of `recall` names the new options, the help no longer says "cloud brain".
+- L10 (2026-12-12) checks on the final code. Mneme: `gofmt -l .` empty; `go vet ./...` clean; `go test -count=1 ./...` ok in 13 packages; `go test -count=1 -race ./...` ok. Differential against a build of `04541e1` (`git archive` in scratch, synthetic export, scratch home with no journal): 44 commands on fresh stores and the same 44 on one version-2 store (the old program on it, the new one on a copy that it upgrades in place): 43 identical in stdout, stderr and exit code, 1 differs only in the usage line of `recall` inside the "missing question" error; engram missing, exporting nothing and failing: identical; one MCP exchange of 7 requests: identical. The upgraded file: `PRAGMA integrity_check` ok, `user_version` 3, the same row counts in `memories`, `entities`, `mentions`, `relations`, `links` and `runs`, every memory with source `engram` and not private; six programs opening one version-2 file at once all succeed with the same output. The earlier program then refuses the file ("the file has version 3 of the schema, newer than the 2 this program knows"). Akroa: focused tests 516 passed; whole suite on the final code 119 failed, 3,486 passed, 7 skipped, with the same 119 failing tests as the base (they need a `.venv` inside the checkout, which the worktree does not have). Seam: Akroa's real registry, loop, background agent and journal with hand-written brains against the built `mneme`, with `AKROA_MEMORY_DIR` alone naming the directory: 35 checks pass (a cloud brain is fed no private text and by voice its reply is what is said; a local brain is fed everything; no event that is not private holds private text; notes are replaced and forgotten). The owner's real journal directory was absent before and after every run.
+- L11 (2026-12-12) known limits, left as they are. (1) `forget` retires the note, not the turn in which it was dictated: the journal still holds "recuerda que…", and that turn can answer a later recall. Whether forgetting should also hide such turns is the owner's decision. (2) The turn that asks is already in the journal when its own recall runs, so it is listed among the answers. (3) Times have a resolution of one second, so turns of the same second list in no particular order. (4) The journal is read whole at every run. (5) Deleted text leaves the graph at the next run, and may stay in free pages of the database file until it is rewritten: the READMEs say to delete `mneme.db` to be sure.
+- L12 (2026-12-12) work-unit commits; nothing is pushed. Mneme, on `04541e1`: `abcbd07` feat(store): keep the memories of several sources (+964 −56); `a730668` feat(journal): read the assistant's journal as a source (+966); `3c8e084` feat(recall): answer by time and by source (+593 −24); `7ce4e5d` feat(cli): recall by time and source, ingest with two sources (+571 −21); `cbc79ae` feat: read the assistant's journal next to engram (+740 −32). Akroa, on `2f3ff5f`: `51333f9` feat(memory): keep a private journal of what Akroa hears and does (+1,471 −21); `352972a` feat(hands): recall by time and source, remember and forget (+493 −64). Each Mneme commit alone (a `git archive` of it in scratch): `gofmt -l .` empty, `go vet ./...` clean, `go test -count=1 ./...` ok. The binary built from `cbc79ae`: the differential and the seam of L10 repeated with the same results (43 of 44 twice; 35 of 35), and `go test -count=1 -race ./...` ok on that tree.
+- L13 (2026-12-12) delivery and review. The running count is about 4,000 changed lines in Mneme and about 2,050 in Akroa, well over 400 in each, so under `ask-on-risk` the chain strategy is asked once, when the owner asks to publish; each commit is one slice. Receipt-driven development is off (global), so no native review is started. The native assessment of Akroa's range (`2f3ff5f..352972a`) says `high` (executable change, and item 2 named by the parent); the assessment of Mneme's range could not run while this document was untracked. Items 1 and 2 go to the independent verifier of T9.
