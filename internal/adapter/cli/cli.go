@@ -14,6 +14,7 @@ import (
 	"github.com/Edcko/Mneme/internal/graph"
 	"github.com/Edcko/Mneme/internal/ingest"
 	"github.com/Edcko/Mneme/internal/query"
+	"github.com/Edcko/Mneme/internal/recall"
 )
 
 // Queries is the read side of the graph the CLI needs. *query.Service
@@ -34,6 +35,12 @@ type Ingester interface {
 	Run(ctx context.Context, o ingest.Options) (ingest.Report, error)
 }
 
+// Recaller answers a question from the graph and the memories' text.
+// *recall.Service satisfies it.
+type Recaller interface {
+	Recall(ctx context.Context, req recall.Request) (recall.Answer, error)
+}
+
 // Exit codes returned by App.Run.
 const (
 	exitOK    = 0
@@ -45,6 +52,7 @@ const (
 type App struct {
 	Queries  Queries
 	Ingester Ingester
+	Recaller Recaller
 	// ServeMCP runs the MCP server until ctx ends; nil means unavailable.
 	ServeMCP func(ctx context.Context) error
 	// RunTUI runs the terminal UI; nil means unavailable.
@@ -77,6 +85,7 @@ func init() {
 	commands = []command{
 		{"ingest", "ingest [--project P] [--allow-empty]", "Refresh the graph from the memory source", (*App).ingest},
 		{"search", "search [text...] [--project P] [--type T] [--limit N]", "List entities, most mentioned first", (*App).search},
+		{"recall", "recall [--project P] [--limit N] [--json] [--max-age DURATION] [--no-refresh] [--] <question...>", "Answer a question from the graph and the memories", (*App).recall},
 		{"entity", "entity <ref> [--project P]", "Show an entity, its relations and its evidence", (*App).entity},
 		{"traverse", "traverse <ref> [--project P] [--depth N] [--max-nodes N]", "Walk the neighborhood of an entity", (*App).traverse},
 		{"history", "history <ref> [--project P]", "Show every relation an entity ever had", (*App).history},

@@ -1,0 +1,133 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/Edcko/Mneme/internal/recall"
+)
+
+func (a *App) recall(ctx context.Context, args []string) int {
+	var project string
+	var limit int
+	var asJSON, noRefresh bool
+	maxAge := recall.DefaultMaxAge.String()
+	// Text after the first "--" is part of the question and is never read as
+	// an option, so it is kept away from the flag parser.
+	var tail []string
+	for i, arg := range args {
+		if arg == "--" {
+			args, tail = args[:i], args[i+1:]
+			break
+		}
+	}
+	words, code, ok := a.parse("recall", args, 0, len(args), func(fs *flag.FlagSet) {
+		fs.StringVar(&project, "project", "", "")
+		fs.IntVar(&limit, "limit", recall.DefaultLimit, "")
+		fs.BoolVar(&asJSON, "json", false, "")
+		fs.StringVar(&maxAge, "max-age", maxAge, "")
+		fs.BoolVar(&noRefresh, "no-refresh", false, "")
+	})
+	if !ok {
+		return code
+	}
+	age, err := time.ParseDuration(maxAge)
+	switch {
+	case err != nil:
+		return a.usageError("recall: invalid --max-age %q: use a duration such as 90s or 2h", maxAge)
+	case age < 0:
+		return a.usageError("recall: invalid --max-age %q: it must not be negative", maxAge)
+	}
+	question := strings.TrimSpace(strings.Join(append(words, tail...), " "))
+	if question == "" {
+		return a.usageError("recall: missing question (usage: mneme %s)", syntaxOf("recall"))
+	}
+	if a.Recaller == nil {
+		return a.fail("recall is not available in this build")
+	}
+	ans, err := a.Recaller.Recall(ctx, recall.Request{
+		Question: question,
+		Project:  project,
+		Limit:    limit,
+		Refresh:  !noRefresh,
+		MaxAge:   age,
+	})
+	switch {
+	case errors.Is(err, recall.ErrNoTerms):
+		return a.usageError("recall: the question has no words to search for; ask with more specific words")
+	case err != nil:
+		return a.fail("%v", err)
+	}
+	if asJSON {
+		enc := json.NewEncoder(a.Stdout)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(ans); err != nil {
+			return a.fail("%v", err)
+		}
+		return exitOK
+	}
+	a.printAnswer(ans)
+	for _, w := range ans.Warnings {
+		fmt.Fprintf(a.Stderr, "mneme: warning: %s\n", w)
+	}
+	return exitOK
+}
+
+// printAnswer writes an answer as text for people.
+func (a *App) printAnswer(ans recall.Answer) {
+	if len(ans.Entities) == 0 && len(ans.Memories) == 0 {
+		fmt.Fprintln(a.Stdout, "nothing found")
+		return
+	}
+	if len(ans.Entities) > 0 {
+		fmt.Fprintln(a.Stdout, "entities:")
+		for _, e := range ans.Entities {
+			line := fmt.Sprintf("  %s (%s) %s", e.Name, e.Type, mentionCount(e.Mentions))
+			if len(e.Projects) > 0 {
+				line += "; projects: " + strings.Join(e.Projects, ", ")
+			}
+			fmt.Fprintln(a.Stdout, line)
+			if len(e.Associated) > 0 {
+				parts := make([]string, len(e.Associated))
+				for i, as := range e.Associated {
+					parts[i] = fmt.Sprintf("%s (%s, %d)", as.Name, as.Type, as.Weight)
+				}
+				fmt.Fprintf(a.Stdout, "    associated with: %s\n", strings.Join(parts, ", "))
+			}
+		}
+	}
+	if len(ans.Memories) == 0 {
+		fmt.Fprintln(a.Stdout, "\nno memories found")
+		return
+	}
+	fmt.Fprintln(a.Stdout, "\nmemories:")
+	for _, m := range ans.Memories {
+		fields := []string{fmt.Sprintf("#%d", m.Ref)}
+		if m.Type != "" {
+			fields = append(fields, m.Type)
+		}
+		if m.Project != "" {
+			fields = append(fields, m.Project)
+		}
+		fields = append(fields, date(m.UpdatedAt), m.Title)
+		fmt.Fprintf(a.Stdout, "  %s\n", strings.Join(fields, "  "))
+		if m.Excerpt != "" {
+			fmt.Fprintf(a.Stdout, "    %s\n", m.Excerpt)
+		}
+		for _, r := range m.Replaces {
+			fmt.Fprintf(a.Stdout, "    replaces #%d %s\n", r.Ref, r.Title)
+		}
+		for _, l := range m.Links {
+			line := fmt.Sprintf("    %s #%d %s (%.2f)", l.Kind, l.Ref, l.Title, l.Confidence)
+			if l.Reason != "" {
+				line += ": " + l.Reason
+			}
+			fmt.Fprintln(a.Stdout, line)
+		}
+	}
+}

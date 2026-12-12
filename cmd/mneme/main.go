@@ -44,6 +44,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 	app := &cli.App{
 		Queries:  lazyQueries{g},
 		Ingester: lazyIngester{g},
+		Recaller: lazyRecaller{g},
 		Version:  version,
 		Stdout:   stdout,
 		Stderr:   stderr,

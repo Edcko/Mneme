@@ -15,6 +15,7 @@ import (
 	"github.com/Edcko/Mneme/internal/graph"
 	"github.com/Edcko/Mneme/internal/ingest"
 	"github.com/Edcko/Mneme/internal/query"
+	"github.com/Edcko/Mneme/internal/recall"
 )
 
 // lazyGraph opens the graph store the first time a use case is needed. A
@@ -27,6 +28,7 @@ type lazyGraph struct {
 	store    *sqlite.Store
 	queries  *query.Service
 	ingester *ingest.Service
+	recaller *recall.Service
 	err      error
 }
 
@@ -42,23 +44,23 @@ func (g *lazyGraph) open() error {
 	if err != nil {
 		return err
 	}
-	// The graph is derived from private memories, so its directory is private.
+	// The graph holds the text of private memories, so its directory is
+	// private. The store creates its file private as well.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create the data directory: %w", err)
 	}
-	database := filepath.Join(dir, databaseFile)
-	if err := createPrivate(database); err != nil {
-		return fmt.Errorf("create the graph store: %w", err)
-	}
-	store, err := sqlite.Open(database)
+	store, err := sqlite.Open(filepath.Join(dir, databaseFile))
 	if err != nil {
 		return fmt.Errorf("open the graph store: %w", err)
 	}
 
 	source := engram.New(engram.Options{Bin: strings.TrimSpace(g.getenv(envEngramBin))})
+	extractor := rules.New()
 	g.store = store
 	g.queries = query.NewService(store)
-	g.ingester = ingest.NewService(source, rules.New(), store)
+	g.ingester = ingest.NewService(source, extractor, store)
+	// A recall refreshes the graph through the same ingestion as `mneme ingest`.
+	g.recaller = recall.NewService(store, extractor, g.ingester)
 	return nil
 }
 
@@ -67,17 +69,6 @@ func (g *lazyGraph) close() {
 	if g.store != nil {
 		g.store.Close()
 	}
-}
-
-// createPrivate creates path for its owner only when it does not exist yet. An
-// existing file keeps the permissions its owner gave it. SQLite gives its
-// journal files the mode of the database, so they are private as well.
-func createPrivate(path string) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	return f.Close()
 }
 
 // dataDir returns the directory that holds Mneme's own database:
@@ -93,16 +84,19 @@ func dataDir(getenv func(string) string) (string, error) {
 	return filepath.Join(home, ".mneme"), nil
 }
 
-// lazyQueries and lazyIngester are the use cases as the command line sees
-// them: each call opens the graph first when nothing has yet.
+// lazyQueries, lazyIngester and lazyRecaller are the use cases as the command
+// line sees them: each call opens the graph first when nothing has yet.
 type (
 	lazyQueries  struct{ g *lazyGraph }
 	lazyIngester struct{ g *lazyGraph }
+	lazyRecaller struct{ g *lazyGraph }
 )
 
 var (
 	_ cli.Queries  = lazyQueries{}
 	_ cli.Ingester = lazyIngester{}
+	_ cli.Recaller = lazyRecaller{}
+	_ cli.Recaller = (*recall.Service)(nil)
 )
 
 func (l lazyQueries) Search(ctx context.Context, f query.EntityFilter) ([]graph.Entity, error) {
@@ -167,4 +161,16 @@ func (l lazyIngester) Run(ctx context.Context, o ingest.Options) (ingest.Report,
 		return ingest.Report{}, err
 	}
 	return i.Run(ctx, o)
+}
+
+func (l lazyRecaller) Recall(ctx context.Context, req recall.Request) (recall.Answer, error) {
+	// A question with nothing to search for is a usage error and, like every
+	// other one, must not create the data directory.
+	if !recall.Searchable(req.Question) {
+		return recall.Answer{}, recall.ErrNoTerms
+	}
+	if _, _, err := l.g.services(); err != nil {
+		return recall.Answer{}, err
+	}
+	return l.g.recaller.Recall(ctx, req)
 }
