@@ -1,0 +1,458 @@
+package recall
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/Edcko/Mneme/internal/extract"
+	"github.com/Edcko/Mneme/internal/graph"
+)
+
+// searchFactor is how many more matches than the limit are asked for, because
+// superseded matches collapse into their replacements.
+const searchFactor = 3
+
+// Service answers questions from a store.
+type Service struct {
+	store     Store
+	ex        extract.Extractor
+	refresher Refresher
+	// Now dates freshness checks; tests replace it.
+	Now func() time.Time
+}
+
+// NewService returns a Service. A nil refresher means the graph is never
+// refreshed, whatever a request allows.
+func NewService(store Store, ex extract.Extractor, refresher Refresher) *Service {
+	return &Service{store: store, ex: ex, refresher: refresher, Now: time.Now}
+}
+
+// Recall answers req. It returns ErrNoTerms, before reading anything, when
+// the question has nothing to search for. A refresh that fails becomes a
+// warning in the answer; a cancelled context and a store that fails are
+// errors.
+func (s *Service) Recall(ctx context.Context, req Request) (Answer, error) {
+	ts := terms(req.Question)
+	if len(ts) == 0 {
+		return Answer{}, ErrNoTerms
+	}
+	limit := clampLimit(req.Limit)
+	a := Answer{
+		Question: req.Question, Project: req.Project, Terms: ts,
+		Entities: []Entity{}, Memories: []Memory{},
+	}
+
+	sc, warnings, err := s.prepare(ctx, req)
+	if err != nil {
+		return Answer{}, err
+	}
+	a.Warnings = warnings
+	if a.Graph, err = s.graphOf(ctx, sc); err != nil {
+		return Answer{}, err
+	}
+
+	prefixes, words := searchForms(ts)
+	matches, err := s.store.SearchDocuments(ctx, DocumentQuery{
+		Words: words, Prefixes: prefixes, Projects: sc, Limit: limit * searchFactor,
+	})
+	if err != nil {
+		return Answer{}, fmt.Errorf("recall: search memories: %w", err)
+	}
+	answered, err := s.resolve(ctx, matches)
+	if err != nil {
+		return Answer{}, err
+	}
+
+	found, err := s.findEntities(ctx, req.Question, sc)
+	if err != nil {
+		return Answer{}, err
+	}
+	groups := groupEntities(found)
+
+	if len(answered) > limit {
+		answered = answered[:limit]
+	}
+	if len(answered) < limit {
+		extra, err := s.fill(ctx, answered, found, limit-len(answered))
+		if err != nil {
+			return Answer{}, err
+		}
+		answered = append(answered, extra...)
+	}
+
+	a.Memories, err = s.memories(ctx, answered, prefixes, words)
+	if err != nil {
+		return Answer{}, err
+	}
+	a.Entities, err = s.entities(ctx, groups, !sc.single())
+	if err != nil {
+		return Answer{}, err
+	}
+	if a.Graph.IngestedAt == nil {
+		a.Warnings = append(a.Warnings, "the graph has no finished ingestion run yet, so the answer may be empty or incomplete")
+	}
+	return a, nil
+}
+
+// clampLimit applies the limits documented on Request.
+func clampLimit(n int) int {
+	switch {
+	case n <= 0:
+		return DefaultLimit
+	case n > MaxLimit:
+		return MaxLimit
+	}
+	return n
+}
+
+// utc returns t in UTC, truncated to the second; nil stays nil.
+func utc(t *time.Time) *time.Time {
+	if t == nil {
+		return nil
+	}
+	u := t.UTC().Truncate(time.Second)
+	return &u
+}
+
+// answered is a memory of the answer and the superseded matches that led to
+// it, in match order.
+type answered struct {
+	doc  graph.Document
+	lead []graph.Document
+}
+
+// resolve answers every match with the current memory that replaced it, once
+// per memory, at the position of its best match.
+func (s *Service) resolve(ctx context.Context, matches []graph.Document) ([]answered, error) {
+	known, err := s.loadChains(ctx, matches)
+	if err != nil {
+		return nil, err
+	}
+	var out []answered
+	index := map[string]int{}
+	for _, m := range matches {
+		head := followChain(m, known)
+		i, seen := index[head.ID]
+		if !seen {
+			i = len(out)
+			index[head.ID] = i
+			out = append(out, answered{doc: head})
+		}
+		if head.ID != m.ID {
+			out[i].lead = append(out[i].lead, m)
+		}
+	}
+	return out, nil
+}
+
+// loadChains reads the replacements of the matches, and theirs in turn, and
+// returns every memory reached by id. A replacement that is not stored is
+// absent.
+func (s *Service) loadChains(ctx context.Context, matches []graph.Document) (map[string]graph.Document, error) {
+	known := map[string]graph.Document{}
+	asked := map[string]bool{}
+	for _, m := range matches {
+		known[m.ID] = m
+		asked[m.ID] = true
+	}
+	pending := replacementsOf(matches, asked)
+	for len(pending) > 0 {
+		docs, err := s.store.Documents(ctx, pending)
+		if err != nil {
+			return nil, fmt.Errorf("recall: read replacements: %w", err)
+		}
+		for _, d := range docs {
+			known[d.ID] = d
+		}
+		pending = replacementsOf(docs, asked)
+	}
+	return known, nil
+}
+
+// replacementsOf lists, sorted and without repeats, the replacements of docs
+// that were not asked yet, and marks them as asked.
+func replacementsOf(docs []graph.Document, asked map[string]bool) []string {
+	var out []string
+	for _, d := range docs {
+		if d.SupersededBy != "" && !asked[d.SupersededBy] {
+			asked[d.SupersededBy] = true
+			out = append(out, d.SupersededBy)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// followChain returns the current memory at the end of m's replacements. A
+// chain that loops or reaches a memory that is not stored ends at m itself.
+func followChain(m graph.Document, known map[string]graph.Document) graph.Document {
+	seen := map[string]bool{m.ID: true}
+	cur := m
+	for cur.SupersededBy != "" {
+		next, ok := known[cur.SupersededBy]
+		if !ok || seen[next.ID] {
+			return m
+		}
+		seen[next.ID] = true
+		cur = next
+	}
+	return cur
+}
+
+// findEntities looks up, in the scope's projects, the entities that the
+// question names: the ones the extractor finds, its words and its terms, by
+// canonical name.
+func (s *Service) findEntities(ctx context.Context, question string, sc scope) ([]graph.Entity, error) {
+	var keys []string
+	seen := map[string]bool{}
+	add := func(key string) {
+		if key != "" && !seen[key] {
+			seen[key] = true
+			keys = append(keys, key)
+		}
+	}
+	for _, e := range s.ex.Extract(question).Entities {
+		add(graph.CanonicalName(e.Type, e.Name))
+	}
+	for _, w := range entityWords(question) {
+		add(graph.CanonicalName(graph.TypeConcept, w))
+	}
+	for _, t := range terms(question) {
+		add(graph.CanonicalName(graph.TypeConcept, t))
+	}
+
+	var out []graph.Entity
+	ids := map[int64]bool{}
+	for _, key := range keys {
+		for _, project := range sc.targets() {
+			found, err := s.store.EntitiesByKey(ctx, project, key)
+			if err != nil {
+				return nil, fmt.Errorf("recall: look up entity %q: %w", key, err)
+			}
+			for _, e := range found {
+				if !ids[e.ID] {
+					ids[e.ID] = true
+					out = append(out, e)
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// fill returns up to n of the most recent memories that mention one of the
+// entities, other than the ones already answered.
+func (s *Service) fill(ctx context.Context, have []answered, entities []graph.Entity, n int) ([]answered, error) {
+	taken := map[string]bool{}
+	for _, a := range have {
+		taken[a.doc.ID] = true
+	}
+	var refs []graph.MemoryRef
+	for _, e := range entities {
+		found, err := s.store.Evidence(ctx, e.ID, n+len(have))
+		if err != nil {
+			return nil, fmt.Errorf("recall: read evidence: %w", err)
+		}
+		for _, r := range found {
+			if !taken[r.ID] {
+				taken[r.ID] = true
+				refs = append(refs, r)
+			}
+		}
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if !refs[i].UpdatedAt.Equal(refs[j].UpdatedAt) {
+			return refs[i].UpdatedAt.After(refs[j].UpdatedAt)
+		}
+		return refs[i].ID < refs[j].ID
+	})
+	if len(refs) > n {
+		refs = refs[:n]
+	}
+	ids := make([]string, len(refs))
+	for i, r := range refs {
+		ids[i] = r.ID
+	}
+	docs, err := s.documentsByID(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	var out []answered
+	for _, id := range ids {
+		if d, ok := docs[id]; ok {
+			out = append(out, answered{doc: d})
+		}
+	}
+	return out, nil
+}
+
+// documentsByID reads memories and indexes them by id.
+func (s *Service) documentsByID(ctx context.Context, ids []string) (map[string]graph.Document, error) {
+	out := map[string]graph.Document{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	docs, err := s.store.Documents(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("recall: read memories: %w", err)
+	}
+	for _, d := range docs {
+		out[d.ID] = d
+	}
+	return out, nil
+}
+
+// memories builds the answer's memories, with what each replaced and how each
+// is linked.
+func (s *Service) memories(ctx context.Context, list []answered, prefixes, words []string) ([]Memory, error) {
+	out := []Memory{}
+	if len(list) == 0 {
+		return out, nil
+	}
+	ids := make([]string, len(list))
+	for i, a := range list {
+		ids[i] = a.doc.ID
+	}
+	replaced, err := s.store.Replaced(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("recall: read replaced memories: %w", err)
+	}
+	links, err := s.store.LinksOf(ctx, ids)
+	if err != nil {
+		return nil, fmt.Errorf("recall: read links: %w", err)
+	}
+	titles, err := s.linkedMemories(ctx, ids, links)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, a := range list {
+		d := a.doc
+		out = append(out, Memory{
+			ID: d.ID, Ref: d.Ref, Title: d.Title, Type: d.Type, Project: d.Project,
+			UpdatedAt: d.UpdatedAt.UTC().Truncate(time.Second),
+			Excerpt:   excerpt(d.Content, prefixes, words),
+			Replaces:  replacesOf(a, replaced),
+			Links:     linksOfMemory(d.ID, links, titles),
+		})
+	}
+	return out, nil
+}
+
+// linkedMemories reads the memories at the other end of the links of ids.
+func (s *Service) linkedMemories(ctx context.Context, ids []string, links []graph.Link) (map[string]graph.MemoryRef, error) {
+	var others []string
+	seen := map[string]bool{}
+	for _, l := range links {
+		for _, id := range []string{l.Source, l.Target} {
+			if !seen[id] {
+				seen[id] = true
+				others = append(others, id)
+			}
+		}
+	}
+	sort.Strings(others)
+	docs, err := s.documentsByID(ctx, others)
+	if err != nil {
+		return nil, err
+	}
+	refs := make(map[string]graph.MemoryRef, len(docs))
+	for id, d := range docs {
+		refs[id] = d.MemoryRef
+	}
+	return refs, nil
+}
+
+// replacesOf lists the memories that a replaced: the superseded matches that
+// led to it, in match order, then the others whose replacement it is, most
+// recent first; at most MaxReplaced.
+func replacesOf(a answered, replaced []graph.Document) []Reference {
+	var rest []graph.Document
+	for _, r := range replaced {
+		if r.SupersededBy == a.doc.ID && r.ID != a.doc.ID {
+			rest = append(rest, r)
+		}
+	}
+	sort.Slice(rest, func(i, j int) bool {
+		if !rest[i].UpdatedAt.Equal(rest[j].UpdatedAt) {
+			return rest[i].UpdatedAt.After(rest[j].UpdatedAt)
+		}
+		return rest[i].ID < rest[j].ID
+	})
+
+	var out []Reference
+	seen := map[string]bool{}
+	for _, d := range append(append([]graph.Document{}, a.lead...), rest...) {
+		if seen[d.ID] {
+			continue
+		}
+		seen[d.ID] = true
+		out = append(out, Reference{Ref: d.Ref, Title: d.Title})
+		if len(out) == MaxReplaced {
+			break
+		}
+	}
+	return out
+}
+
+// entities builds the answer's entities from the groups: the first
+// MaxEntities, each with its associations.
+func (s *Service) entities(ctx context.Context, groups []*entityGroup, withProjects bool) ([]Entity, error) {
+	out := []Entity{}
+	for _, g := range groups {
+		if len(out) == MaxEntities {
+			break
+		}
+		e := entityOf(g, withProjects)
+		var err error
+		if e.Associated, err = s.associates(ctx, g); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// associates lists the entities that go with the group's entities, weighted
+// by the number of memories that say so.
+func (s *Service) associates(ctx context.Context, g *entityGroup) ([]Associate, error) {
+	members := map[int64]bool{}
+	for _, id := range g.ids {
+		members[id] = true
+	}
+	rels, err := s.store.RelationsOf(ctx, g.ids, false)
+	if err != nil {
+		return nil, fmt.Errorf("recall: read relations: %w", err)
+	}
+	weights := map[int64]int{}
+	var order []int64
+	for _, r := range rels {
+		if r.Predicate != graph.Associated || !r.Active() {
+			continue
+		}
+		other := r.TargetID
+		if members[r.TargetID] && !members[r.SourceID] {
+			other = r.SourceID
+		} else if members[r.SourceID] && members[r.TargetID] {
+			continue
+		}
+		if weights[other] == 0 {
+			order = append(order, other)
+		}
+		weights[other]++
+	}
+	if len(order) == 0 {
+		return nil, nil
+	}
+	found, err := s.store.EntitiesByID(ctx, order)
+	if err != nil {
+		return nil, fmt.Errorf("recall: read entities: %w", err)
+	}
+	neighbours := make([]neighbour, len(found))
+	for i, e := range found {
+		neighbours[i] = neighbour{entity: e, weight: weights[e.ID]}
+	}
+	return associatesOf(neighbours), nil
+}
