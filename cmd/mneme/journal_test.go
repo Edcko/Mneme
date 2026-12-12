@@ -344,6 +344,9 @@ func TestRecallUsageErrorsOfTheWindowCreateNothing(t *testing.T) {
 		{"recall", "--until", "2026-13-40"},
 		{"recall", "--since", "2026-12-12", "--until", "2026-12-11"},
 		{"recall", "--source", "diary"},
+		{"recall", "--since", "", "redis"},
+		{"recall", "--until", "", "redis"},
+		{"recall", "--source", "", "redis"},
 	} {
 		h := newHarness(t)
 		h.journal()

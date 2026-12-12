@@ -13,8 +13,25 @@ import (
 	"github.com/Edcko/Mneme/internal/recall"
 )
 
+// textOption is a text option that knows whether it was given. An option
+// given with an empty value is a mistake to report, not an option that was
+// left out: a script that passes an empty variable as --since must not get
+// every memory back.
+type textOption struct {
+	value string
+	given bool
+}
+
+func (o *textOption) String() string { return o.value }
+
+func (o *textOption) Set(value string) error {
+	o.value, o.given = value, true
+	return nil
+}
+
 func (a *App) recall(ctx context.Context, args []string) int {
-	var project, since, until, source string
+	var project string
+	var since, until, source textOption
 	var limit int
 	var asJSON, noRefresh bool
 	maxAge := recall.DefaultMaxAge.String()
@@ -29,9 +46,9 @@ func (a *App) recall(ctx context.Context, args []string) int {
 	}
 	words, code, ok := a.parse("recall", args, 0, len(args), func(fs *flag.FlagSet) {
 		fs.StringVar(&project, "project", "", "")
-		fs.StringVar(&since, "since", "", "")
-		fs.StringVar(&until, "until", "", "")
-		fs.StringVar(&source, "source", "", "")
+		fs.Var(&since, "since", "")
+		fs.Var(&until, "until", "")
+		fs.Var(&source, "source", "")
 		fs.IntVar(&limit, "limit", recall.DefaultLimit, "")
 		fs.BoolVar(&asJSON, "json", false, "")
 		fs.StringVar(&maxAge, "max-age", maxAge, "")
@@ -54,24 +71,26 @@ func (a *App) recall(ctx context.Context, args []string) int {
 		MaxAge:  age,
 	}
 	now := a.now()
-	if since != "" {
-		if req.Since, err = recall.ParseMoment(since, now, false); err != nil {
-			return a.momentError("--since", since, err)
+	if since.given {
+		if req.Since, err = recall.ParseMoment(since.value, now, false); err != nil {
+			return a.momentError("--since", since.value, err)
 		}
 	}
-	if until != "" {
-		if req.Until, err = recall.ParseMoment(until, now, true); err != nil {
-			return a.momentError("--until", until, err)
+	if until.given {
+		if req.Until, err = recall.ParseMoment(until.value, now, true); err != nil {
+			return a.momentError("--until", until.value, err)
 		}
 	}
 	if !req.Since.IsZero() && !req.Until.IsZero() && req.Since.After(req.Until) {
-		return a.usageError("recall: --since %q is later than --until %q", since, until)
+		return a.usageError("recall: --since %q is later than --until %q", since.value, until.value)
 	}
-	switch source {
-	case "", graph.SourceEngram, graph.SourceJournal:
-		req.Source = source
-	default:
-		return a.usageError("recall: invalid --source %q: use %s or %s", source, graph.SourceEngram, graph.SourceJournal)
+	if source.given {
+		switch source.value {
+		case graph.SourceEngram, graph.SourceJournal:
+			req.Source = source.value
+		default:
+			return a.usageError("recall: invalid --source %q: use %s or %s", source.value, graph.SourceEngram, graph.SourceJournal)
+		}
 	}
 	req.Question = strings.TrimSpace(strings.Join(append(words, tail...), " "))
 	if req.Question == "" && !req.Listing() {

@@ -118,8 +118,8 @@ A refresh that fails does not fail the command: the answer comes from what is
 stored and a warning says so. Warnings go to stderr, or into `warnings` with
 `--json`. Without `--since`, `--until` and `--source`, a question with no words
 to search for (only words such as "the" or "de") is a usage error. So is a
-value none of the three options understands, and a `--since` later than
-`--until`.
+value none of the three options understands, an empty one included (`--since=`
+is not the same as no `--since`), and a `--since` later than `--until`.
 
 The journal is read on every `recall` that can return its memories (no
 `--project`, and `--source` not `engram`), unless `--no-refresh` is given.

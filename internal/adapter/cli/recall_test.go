@@ -415,6 +415,52 @@ func TestRecallUsesTheClockWhenNowIsNil(t *testing.T) {
 	}
 }
 
+// An option that was given without a value is not an option that was left
+// out: a script that passes an empty variable must not get everything back.
+func TestRecallAnOptionGivenEmptyIsAUsageError(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"since", []string{"--since=", "x"}, "--since"},
+		{"until", []string{"--until=", "x"}, "--until"},
+		{"source", []string{"--source=", "x"}, "--source"},
+		{"since as two arguments", []string{"--since", "", "x"}, "--since"},
+		{"blank since", []string{"--since=  ", "x"}, "--since"},
+		{"blank source", []string{"--source= ", "x"}, "--source"},
+		{"since alone", []string{"--since="}, "--since"},
+		{"empty since next to a source", []string{"--since=", "--source", "journal"}, "--since"},
+		{"empty source next to a window", []string{"--source=", "--since", "2h"}, "--source"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, r := windowHarness()
+			if code := h.run(append([]string{"recall"}, tt.args...)...); code != 2 {
+				t.Errorf("code = %d, want 2", code)
+			}
+			if h.stdout.Len() != 0 {
+				t.Errorf("stdout = %q", h.stdout.String())
+			}
+			contains(t, "stderr", h.stderr.String(), "invalid "+tt.want, "mneme help")
+			if r.called {
+				t.Error("recaller was called")
+			}
+		})
+	}
+}
+
+// An option that was left out is still no option at all.
+func TestRecallWithoutTheNewOptionsAsksForEverything(t *testing.T) {
+	h, r := windowHarness()
+	if code := h.run("recall", "x"); code != 0 {
+		t.Fatalf("code = %d, stderr %q", code, h.stderr.String())
+	}
+	if !r.req.Since.IsZero() || !r.req.Until.IsZero() || r.req.Source != "" {
+		t.Errorf("request = %+v, want no window and no source", r.req)
+	}
+}
+
 func TestRecallJSONCarriesTheNewFields(t *testing.T) {
 	since := fixedNow.Add(-2 * time.Hour).UTC()
 	h, r := windowHarness()
