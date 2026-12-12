@@ -234,7 +234,11 @@ the database holds a copy of the text of your memories. A database written by
 an earlier version is upgraded in place the first time it is opened, and closed
 to everybody but its owner. An earlier `mneme` then refuses the file, because
 its shape is newer than the one it knows: to go back, delete `mneme.db` and run
-`mneme ingest` with the earlier program.
+`mneme ingest` with the earlier program. Before the first run of this version,
+stop the programs of the earlier one that are still running (an MCP server a
+client keeps open, the TUI): one that already has the file open does not notice
+the upgrade, and when it refreshes it may remove the journal's memories from
+the graph. They return the next time the journal is read.
 
 ## How it works
 
