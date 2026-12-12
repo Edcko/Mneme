@@ -1,0 +1,19 @@
+{
+  "version": "0.1.0",
+  "exported_at": "2026-12-12 07:58:28.986478473",
+  "future_key": {"ignored": true},
+  "sessions": [
+    {"id": "s1", "project": "alpha", "started_at": "2026-12-01 10:00:00"},
+    {"id": "s2", "project": "beta"},
+    {"id": "s3", "project": ""}
+  ],
+  "observations": [
+    {"id": 1, "sync_id": "obs-aaa", "session_id": "s1", "type": "decision", "title": "Use SQLite", "content": "Chose SQLite for storage.", "project": "alpha", "scope": "project", "topic_key": "arch/db", "revision_count": 2, "created_at": "2026-12-01 10:00:00", "updated_at": "2026-12-02 11:30:15", "extra": 1},
+    {"id": 2, "sync_id": "", "session_id": "s2", "type": "bugfix", "title": "Legacy row", "content": "No sync id.", "scope": "project", "revision_count": 1, "created_at": "2026-12-03 08:00:00", "updated_at": "2026-12-03 08:00:00.123456"},
+    {"id": 3, "sync_id": "obs-ccc", "session_id": "s1", "type": "note", "title": "Deleted", "content": "gone", "project": "", "scope": "project", "revision_count": 1, "created_at": "2026-12-04 08:00:00", "updated_at": "2026-12-04T09:00:00Z", "deleted_at": "2026-12-05 00:00:00"},
+    {"id": 4, "sync_id": "obs-ddd", "session_id": "s1", "type": "note", "title": "Old", "content": "replaced", "scope": "project", "revision_count": 3, "created_at": "2026-12-06 08:00:00", "updated_at": "garbage", "superseded_by_sync_id": "obs-aaa"},
+    {"id": 5, "sync_id": "obs-eee", "session_id": "s3", "type": "note", "title": "Orphan", "content": "no project anywhere", "scope": "personal", "revision_count": 1, "created_at": "2026-12-07 08:00:00", "deleted_at": ""},
+    {"id": 6, "sync_id": "obs-fff", "session_id": "missing", "type": "note", "title": "No dates", "content": "x", "scope": "project", "revision_count": 1, "updated_at": "nope", "created_at": "nope"}
+  ],
+  "prompts": null
+}
