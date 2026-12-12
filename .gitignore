@@ -1,0 +1,11 @@
+# Build output
+/mneme
+/dist/
+
+# Local data
+*.db
+*.db-shm
+*.db-wal
+
+# Tooling
+.codegraph/
