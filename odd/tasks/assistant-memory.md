@@ -156,6 +156,7 @@ Acceptance:
 - A19 · The reader keeps an event whose strings are empty: the conversation writes `"session": ""` for a window without a session, and dropping the event would lose the record of what was sent or decided.
 - A20 · `sensitive_output` meant two things in Akroa: the brain does not get the text, and Akroa tells it to the owner. A result that is itself a redacted answer (`ToolResult.redacted`) keeps the first and drops the second.
 - A21 · A cloud brain can learn that a private memory matches the words of its question, and its date: it is shown the safe line. The approved design implies it ("the same answer with each private memory reduced to its safe line"); hiding private memories from a question would close it, at the price of the brain no longer saying "you sent something, but it is private". The owner's call.
+- A22 · A note whose topic the question names leads the answer, at most half of it rounded up. A note is a few words and loses to longer memories in the order of the whole search (found live, L17). Its topic decides, not its text, so that a word many notes hold (such as `usuario`) does not fill an answer with notes. The owner did not ask for this rule as such: it is what makes "what it was asked to remember" answerable.
 
 ### Checks
 
@@ -209,6 +210,7 @@ Akroa, shared by T6 and T7 and owned by the parent:
 - [x] T7 · S6, S7 · delegated, parallel · Akroa: `recall_memory` by time and source, `remember`, `forget` · Akroa `352972a` · Risk: item 2 (what a cloud brain may read)
 - [x] T8 · S1-S8 · inline, after T2-T7 · composition root, README, end-to-end tests, differential check, seam with Akroa, whole suites · Mneme `cbc79ae`, and this document in the commit after it · evidence in L8-L12
 - [x] T9 · S1-S8 · delegated verifier, corrections inline · independent verification (the schema upgrade and private text are the named risks), then corrections · report in L14 · corrections in L15: Mneme `1e5afc7`, `43aee86`, `101d732`, `53b0c72`, `88a9c16`, `bf00e46`; Akroa `9736be4`, `2e8c072` · recheck in L16: both blockers fixed, no direct regression
+- [x] T10 · S5, S7 · inline · live test on the owner's machine, and the fix it asked for: a note the question names leads the answer · Mneme `6524515` · evidence in L17 · Risk: none (the differential check covers the shared search)
 
 Route: the split of the `recall` feature, which worked: the parent fixes the contracts, bounded writers fill disjoint surfaces in parallel, the parent composes and owns git in both repositories.
 
@@ -260,3 +262,14 @@ Route: the split of the `recall` feature, which worked: the parent fixes the con
   - The owner's real directory `~/.local/share/akroa/memory` did not exist after any run.
   - Count after the corrections: Mneme 4,525 changed lines over `04541e1` (4,393 added, 132 removed, this document included; the corrections and their tests are 348 of them), Akroa 2,203 over `2f3ff5f` (2,113 added, 90 removed; the corrections are 228).
   - Next step: the owner's. Build and install `mneme` after stopping the earlier `mneme` programs, run `mneme ingest` once, then try it live: say a command, restart Akroa, ask what was done. Push, pull requests and merges stay the owner's decisions; the chain strategy is asked when the owner asks to publish (L13).
+- L17 (2026-12-12) installed and tried live. The owner authorized the text test: "vamos con esto que pusiste: ¿Quieres que corra yo la prueba por texto? Eso implica enlazar tu .env de Ákroa en el worktree sin leerlo, ejecutar akroa agente con tu llave de GLM o MiniMax (las frases de prueba se envían a ese proveedor) y escribir esos turnos de prueba en tu diario real."
+  - Installed `/home/ed/.local/bin/mneme`, first from `39d4bb4`, then from `6524515`. First real `mneme ingest`: 4,920 scanned, 4,737 applied, 0 failed, 31 s; `~/.mneme` at schema 3 with 4,905 memories.
+  - The key: Akroa reads it only from the environment of its terminal (`src/akroa/brain/config.py`), never from a file. The owner typed it into a separate tmux session through a popup; it never passed through the agent, and the session was closed after the test.
+  - Live, `akroa agente` with GLM (`glm-5.3-flash`) on the branch code: a `current_time` turn; `remember` created `notes.jsonl` and `journal/2026-12-12.jsonl` (directory 0700, files 0600); after a restart "¿qué hiciste hace rato?" made the brain call `recall_memory {'question': '', 'since': '2h', 'source': 'journal'}` and it answered with what it had done.
+  - Found live: after a restart "¿cuál es mi navegador?" got five memories without the note (the turn that was asking, then four work memories); the note ranked seventh. Cause: the order is word match alone (`bm25`), where a short note loses to long memories. Fix `6524515` (A22). RED first: `internal/recall/notes_test.go`, `TestSearchByType`, `TestANoteTheQuestionNamesIsAnsweredFirst`. Then `gofmt -l .` empty, `go vet ./...` clean, `go test -count=1 ./...` and `-race` ok in 13 packages.
+  - Differential, the previous build against the fix, on synthetic stores: 35 of 38 outputs identical, all 19 of the engram-only store among them; the 3 that differ are the note moved to the front, with the same memories.
+  - Live again with the fix: after a restart the note comes first and Akroa answers "Tu navegador es Zen".
+  - Shown live, the limit of L11: after "olvida lo de mi navegador" the note is gone, but the earlier turns of the diary still hold the answer and Akroa said "Zen" again. Open decision for the owner: whether a forget also keeps those turns out of the answers.
+  - Known and kept: the turn that asks a question is already in the journal and can be part of its own answer (README); the turns in which a question was asked before match its words again.
+  - The owner's journal now holds the 11 turns of the test and no live note (2 remember, 2 forget lines). Nothing pushed or merged.
+  - Count: `6524515` adds 473 lines and removes 17, one behavior with its tests and docs.
