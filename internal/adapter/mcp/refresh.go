@@ -39,7 +39,9 @@ func newRefresher(cfg Config) *refresher {
 
 // ensure refreshes project when it is stale and returns a warning line when
 // the latest attempt for it failed. Failed attempts count as attempts: the
-// next one waits for the freshness window.
+// next one waits for the freshness window. An attempt that failed because its
+// own caller gave up is the exception: it says nothing about the source, so
+// the next call tries again.
 func (r *refresher) ensure(ctx context.Context, project string) string {
 	if r.ingester == nil || r.freshness <= 0 {
 		return ""
@@ -52,6 +54,9 @@ func (r *refresher) ensure(ctx context.Context, project string) string {
 	}
 	rep, err := r.ingester.Run(ctx, ingest.Options{Project: project})
 	a := attempt{at: r.now(), err: err, rep: rep, warn: warning(rep, err)}
+	if err != nil && ctx.Err() != nil {
+		return a.warn
+	}
 	r.attempts[project] = a
 	return a.warn
 }

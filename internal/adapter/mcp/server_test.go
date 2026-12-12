@@ -598,3 +598,36 @@ func TestSearchWordsASingleMention(t *testing.T) {
 		t.Errorf("want \"1 mention\" in %q", got)
 	}
 }
+
+type ingesterFunc func(context.Context, ingest.Options) (ingest.Report, error)
+
+func (f ingesterFunc) Run(ctx context.Context, o ingest.Options) (ingest.Report, error) {
+	return f(ctx, o)
+}
+
+// A caller that gives up says nothing about the source, so its attempt must
+// not make the next callers wait for the freshness window with a stale graph.
+func TestACancelledCallDoesNotCountAsARefresh(t *testing.T) {
+	runs := 0
+	ing := ingesterFunc(func(ctx context.Context, _ ingest.Options) (ingest.Report, error) {
+		runs++
+		return ingest.Report{}, ctx.Err()
+	})
+	r := newRefresher(Config{Ingester: ing, Freshness: time.Minute})
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if warn := r.ensure(cancelled, "alpha"); warn == "" {
+		t.Error("the cancelled call got no warning although the graph was not refreshed")
+	}
+	if _, recorded := r.last("alpha"); recorded {
+		t.Error("the cancelled attempt was recorded as a refresh")
+	}
+
+	if warn := r.ensure(context.Background(), "alpha"); warn != "" {
+		t.Errorf("the next call got the warning %q", warn)
+	}
+	if runs != 2 {
+		t.Errorf("the ingester ran %d times, want 2", runs)
+	}
+}
