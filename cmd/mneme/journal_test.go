@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -308,6 +309,68 @@ func TestANoteTheQuestionNamesIsAnsweredFirst(t *testing.T) {
 			t.Errorf("after the forget the answer still holds the note %+v", m)
 		}
 	}
+}
+
+// The case found live. After "olvida lo de mi navegador" the note was gone,
+// but the turns in which it was dictated and answered still held it, and the
+// assistant answered from them.
+func TestAForgetAlsoRetiresTheEarlierTurnsThatMentionItsTopic(t *testing.T) {
+	h := newHarness(t)
+	root := h.journal()
+	day, notes := filepath.Join(root, dayFile), filepath.Join(root, "notes.jsonl")
+	appendLines(t, day, volumeTurn("volume", "2026-12-12T09:00:00-06:00")...)
+	appendLines(t, day,
+		`{"v":1,"id":"a1","at":"2026-12-12T10:00:00-06:00","kind":"heard","turn":"dictated","text":"recuerda que mi navegador es Zen"}`,
+		`{"v":1,"id":"a2","at":"2026-12-12T10:00:02-06:00","kind":"tool","turn":"dictated","name":"remember","args":{"topic":"navegador","text":"El navegador del usuario es Zen."},"status":"ok","text":"Anotado: navegador."}`,
+		`{"v":1,"id":"a3","at":"2026-12-12T10:00:03-06:00","kind":"reply","turn":"dictated","text":"Listo, lo anoté."}`,
+		`{"v":1,"id":"b1","at":"2026-12-12T10:05:00-06:00","kind":"heard","turn":"answered","text":"¿cuál es mi navegador?"}`,
+		`{"v":1,"id":"b2","at":"2026-12-12T10:05:02-06:00","kind":"reply","turn":"answered","text":"Tu navegador es Zen."}`)
+	remember := `{"v":1,"id":"n1","at":"2026-12-12T10:00:02-06:00","kind":"remember","topic":"navegador","text":"El navegador del usuario es Zen."}`
+	appendLines(t, notes, remember)
+
+	before := []string{"journal:note:n1", "journal:turn:answered", "journal:turn:dictated"}
+	if got := memoryIDs(h.recall("--source", "journal", "navegador")); fmt.Sprint(sorted(got)) != fmt.Sprint(before) {
+		t.Fatalf("before the forget = %v, want %v", sorted(got), before)
+	}
+
+	appendLines(t, day,
+		`{"v":1,"id":"c1","at":"2026-12-12T10:10:00-06:00","kind":"heard","turn":"asked","text":"olvida lo de mi navegador"}`,
+		`{"v":1,"id":"c2","at":"2026-12-12T10:10:04-06:00","kind":"tool","turn":"asked","name":"forget","args":{"topic":"navegador"},"status":"ok","text":"Olvidado: navegador."}`,
+		`{"v":1,"id":"c3","at":"2026-12-12T10:10:05-06:00","kind":"reply","turn":"asked","text":"Listo, ya olvidé lo de tu navegador."}`,
+		`{"v":1,"id":"d1","at":"2026-12-12T10:20:00-06:00","kind":"heard","turn":"later","text":"¿cuál es mi navegador?"}`,
+		`{"v":1,"id":"d2","at":"2026-12-12T10:20:02-06:00","kind":"reply","turn":"later","text":"No lo tengo anotado."}`)
+	appendLines(t, notes, `{"v":1,"id":"n2","at":"2026-12-12T10:10:03-06:00","kind":"forget","topic":"navegador"}`)
+
+	// Asked by its words, and listed by time: only what came after it and what
+	// never mentioned it.
+	if got := memoryIDs(h.recall("--source", "journal", "navegador")); fmt.Sprint(got) != "[journal:turn:later]" {
+		t.Errorf("by the word, after the forget = %v, want the later turn alone", got)
+	}
+	if got := memoryIDs(h.recall("--limit", "20", "navegador", "Zen", "usuario")); fmt.Sprint(got) != "[journal:turn:later]" {
+		t.Errorf("by every word of it, from every source = %v, want the later turn alone", got)
+	}
+	if got := memoryIDs(h.recall("--source", "journal", "--since", "2026-12-01")); fmt.Sprint(got) != "[journal:turn:later journal:turn:volume]" {
+		t.Errorf("listed, after the forget = %v, want the later turn and the one about the volume", got)
+	}
+	if out := h.mustRun("recall", "--source", "journal", "--since", "2026-12-01"); strings.Contains(out, "Zen") {
+		t.Errorf("the listing still holds what was forgotten:\n%s", out)
+	}
+
+	// The files keep every line: without the forget line everything answers again.
+	if err := os.WriteFile(notes, []byte(remember+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after := []string{"journal:note:n1", "journal:turn:answered", "journal:turn:asked", "journal:turn:dictated", "journal:turn:later"}
+	if got := memoryIDs(h.recall("--source", "journal", "--limit", "20", "navegador")); fmt.Sprint(sorted(got)) != fmt.Sprint(after) {
+		t.Errorf("without the forget line = %v, want %v", sorted(got), after)
+	}
+}
+
+// sorted returns a sorted copy of ids.
+func sorted(ids []string) []string {
+	out := append([]string{}, ids...)
+	sort.Strings(out)
+	return out
 }
 
 func TestAPrivateTurnIsAnsweredWithItsSafeLineAsTitle(t *testing.T) {

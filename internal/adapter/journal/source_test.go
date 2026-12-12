@@ -3,6 +3,7 @@ package journal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -501,5 +502,107 @@ func TestTheSameFilesGiveTheSameSnapshot(t *testing.T) {
 	}
 	if !strings.Contains(first.Memories[0].Content, `{"a":{"b":3,"y":2},"z":1}`) {
 		t.Errorf("args are not in fixed key order: %q", first.Memories[0].Content)
+	}
+}
+
+// deleted maps each memory of the snapshot to whether it is marked deleted.
+func deleted(s ingest.Snapshot) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range s.Memories {
+		out[m.ID] = m.Deleted
+	}
+	return out
+}
+
+func TestAForgetRetiresTheEarlierTurnsThatMentionItsTopic(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, day,
+		// The turn in which the note was dictated.
+		evt("a1", "2026-12-12T10:00:00-06:00", "heard", "dictated", `,"text":"recuerda que mi navegador es Zen"`)+
+			evt("a2", "2026-12-12T10:00:02-06:00", "tool", "dictated", `,"name":"remember","args":{"topic":"x","text":"Zen."},"status":"ok","text":"Anotado."`)+
+			evt("a3", "2026-12-12T10:00:03-06:00", "reply", "dictated", `,"text":"Listo."`)+
+			// Only what was answered names it, in the plural.
+			evt("b1", "2026-12-12T10:05:00-06:00", "heard", "answered", `,"text":"¿cuál uso para la web?"`)+
+			evt("b2", "2026-12-12T10:05:02-06:00", "reply", "answered", `,"text":"De tus NAVEGADORES, Zen."`)+
+			// Only a value a tool ran with names it.
+			evt("c1", "2026-12-12T10:06:00-06:00", "heard", "ran", `,"text":"ábrelo"`)+
+			evt("c2", "2026-12-12T10:06:01-06:00", "tool", "ran", `,"name":"open_app","args":{"app":{"names":["Navegador Zen"]}},"status":"ok","text":"Abierto."`)+
+			// Only what a tool returned names it.
+			evt("d1", "2026-12-12T10:07:00-06:00", "heard", "returned", `,"text":"¿qué ventana está al frente?"`)+
+			evt("d2", "2026-12-12T10:07:01-06:00", "tool", "returned", `,"name":"window_control","args":{},"status":"ok","text":"El navegador."`)+
+			// A private turn names it in what was sent.
+			evt("e1", "2026-12-12T10:08:00-06:00", "heard", "sent", `,"text":"que pruebe el navegador","private":true,"summary":"Dictado enviado a una sesión"`)+
+			evt("e2", "2026-12-12T10:08:00-06:00", "sent", "sent", `,"session":"demo","text":"que pruebe el navegador","private":true,"summary":"Dictado enviado a una sesión"`)+
+			// A turn about something else.
+			evt("f1", "2026-12-12T10:09:00-06:00", "heard", "other", `,"text":"sube el volumen"`)+
+			evt("f2", "2026-12-12T10:09:01-06:00", "reply", "other", `,"text":"Listo."`)+
+			// The turn that asks to forget began before the forget was written.
+			evt("g1", "2026-12-12T10:10:00-06:00", "heard", "asked", `,"text":"olvida lo de mi navegador"`)+
+			evt("g2", "2026-12-12T10:10:04-06:00", "tool", "asked", `,"name":"forget","args":{"topic":"navegador"},"status":"ok","text":"Olvidado: navegador."`)+
+			evt("g3", "2026-12-12T10:10:05-06:00", "reply", "asked", `,"text":"Listo, ya lo olvidé."`)+
+			// A turn after the forget.
+			evt("h1", "2026-12-12T10:20:00-06:00", "heard", "later", `,"text":"¿cuál es mi navegador?"`)+
+			evt("h2", "2026-12-12T10:20:02-06:00", "reply", "later", `,"text":"No lo tengo anotado."`))
+	write(t, root, notesFile,
+		evt("n1", "2026-12-12T10:00:02-06:00", "remember", "", `,"topic":"navegador","text":"El navegador del usuario es Zen."`)+
+			evt("n2", "2026-12-12T10:10:03-06:00", "forget", "", `,"topic":"Navegador"`))
+
+	want := map[string]bool{
+		"journal:turn:dictated": true, "journal:turn:answered": true, "journal:turn:ran": true,
+		"journal:turn:returned": true, "journal:turn:sent": true, "journal:turn:other": false,
+		"journal:turn:asked": true, "journal:turn:later": false, "journal:note:n1": true,
+	}
+	if got := deleted(snap(t, root)); !reflect.DeepEqual(got, want) {
+		t.Errorf("deleted = %v\nwant      %v", got, want)
+	}
+}
+
+func TestATurnBeginsBeforeAForgetUpToItsOwnSecond(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, day,
+		evt("a1", "2026-12-12T10:10:03-06:00", "heard", "same-second", `,"text":"olvida mi navegador"`)+
+			evt("b1", "2026-12-12T10:10:04-06:00", "heard", "next-second", `,"text":"recuerda que mi navegador es otro"`))
+	write(t, root, notesFile, evt("n1", "2026-12-12T10:10:03-06:00", "forget", "", `,"topic":"navegador"`))
+
+	want := map[string]bool{"journal:turn:same-second": true, "journal:turn:next-second": false}
+	if got := deleted(snap(t, root)); !reflect.DeepEqual(got, want) {
+		t.Errorf("deleted = %v, want %v", got, want)
+	}
+}
+
+// What the journal adds around the words of a turn is not something the turn
+// said: its labels, the names of tools and of their arguments, the names of
+// sessions and the safe line of a private event.
+func TestOnlyWhatATurnSaysMentionsATopic(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, day,
+		evt("a1", "2026-12-12T10:00:00-06:00", "heard", "label", `,"text":"sube el volumen"`)+
+			evt("a2", "2026-12-12T10:00:01-06:00", "tool", "label", `,"name":"set_volume","args":{"level":70,"mute":false},"status":"error","text":""`)+
+			evt("a3", "2026-12-12T10:00:02-06:00", "reply", "label", `,"text":"No pude."`)+
+			evt("b1", "2026-12-12T10:01:00-06:00", "tool", "tool-name", `,"name":"media_control","args":{"action":"pause"},"status":"ok","text":"Pausado."`)+
+			evt("c1", "2026-12-12T10:02:00-06:00", "tool", "argument-name", `,"name":"open_app","args":{"app":"Zen"},"status":"ok","text":"Abierto."`)+
+			evt("d1", "2026-12-12T10:03:00-06:00", "sent", "session", `,"session":"demo","text":"corre las pruebas","private":true,"summary":"Dictado enviado a una sesión"`)+
+			evt("e1", "2026-12-12T10:04:00-06:00", "permission", "decision", `,"session":"demo","decision":"approved","text":"borrar un archivo","private":true,"summary":"Permiso decidido por voz"`))
+	var forgets string
+	for i, topic := range []string{"error", "tool", "heard", "reply", "control", "app", "demo", "dictado", "approved", "permiso", "lo de mi"} {
+		forgets += evt(fmt.Sprintf("n%d", i), "2026-12-12T11:00:00-06:00", "forget", "", `,"topic":"`+topic+`"`)
+	}
+	write(t, root, notesFile, forgets)
+
+	for id, gone := range deleted(snap(t, root)) {
+		if gone {
+			t.Errorf("%s is marked deleted, but it never said any of the forgotten topics", id)
+		}
+	}
+
+	// A value a tool ran with is something the turn said, whatever its kind.
+	write(t, root, notesFile, evt("n1", "2026-12-12T11:00:00-06:00", "forget", "", `,"topic":"70"`)+
+		evt("n2", "2026-12-12T11:00:00-06:00", "forget", "", `,"topic":"pause"`))
+	want := map[string]bool{
+		"journal:turn:label": true, "journal:turn:tool-name": true, "journal:turn:argument-name": false,
+		"journal:turn:session": false, "journal:turn:decision": false,
+	}
+	if got := deleted(snap(t, root)); !reflect.DeepEqual(got, want) {
+		t.Errorf("deleted = %v, want %v", got, want)
 	}
 }

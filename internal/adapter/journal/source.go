@@ -14,12 +14,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/Edcko/Mneme/internal/graph"
 	"github.com/Edcko/Mneme/internal/ingest"
+	"github.com/Edcko/Mneme/internal/recall"
 )
 
 var _ ingest.Source = (*Source)(nil)
@@ -127,8 +129,11 @@ func (s *Source) Snapshot(ctx context.Context, project string) (ingest.Snapshot,
 		}
 	}
 
+	asked := forgets(notes)
 	for _, t := range turns {
-		snap.Memories = append(snap.Memories, turnMemory(t))
+		m := turnMemory(t)
+		m.Deleted = forgotten(t, asked)
+		snap.Memories = append(snap.Memories, m)
 	}
 	snap.Memories = append(snap.Memories, noteMemories(notes)...)
 	return snap, nil
@@ -357,6 +362,88 @@ func (f *fields) object(key string) map[string]any {
 		f.fail("field " + key + " has the wrong type")
 	}
 	return m
+}
+
+// forgetting is one request to forget a topic.
+type forgetting struct {
+	topic recall.Topic
+	at    time.Time
+}
+
+// forgets lists the requests to forget that can retire a turn: the ones whose
+// topic has a term to look for.
+func forgets(notes []event) []forgetting {
+	var out []forgetting
+	for _, ev := range notes {
+		if ev.kind != "forget" {
+			continue
+		}
+		if topic := recall.NewTopic(ev.topic); !topic.Empty() {
+			out = append(out, forgetting{topic: topic, at: ev.at})
+		}
+	}
+	return out
+}
+
+// forgotten reports whether a request to forget retires the turn: the turn
+// began at or before the time of the request and mentions its topic. The turn
+// that asks to forget is one of them. Times carry whole seconds, so a turn
+// that began in the second of the request counts as earlier.
+func forgotten(t *turn, asked []forgetting) bool {
+	began := t.events[0].at
+	var words []string
+	read := false
+	for _, f := range asked {
+		if began.After(f.at) {
+			continue
+		}
+		if !read {
+			words, read = recall.Words(said(t)), true
+		}
+		if f.topic.MentionedIn(words) {
+			return true
+		}
+	}
+	return false
+}
+
+// said returns what a turn can mention a topic with: what was heard, said,
+// sent, asked for and returned, and the values its tools ran with. What the
+// journal adds around them is left out: its labels, the names of tools and of
+// their arguments, the names of sessions and the safe line of a private
+// event.
+func said(t *turn) string {
+	var b strings.Builder
+	for _, ev := range t.events {
+		b.WriteString(ev.text)
+		b.WriteByte('\n')
+		writeValues(&b, ev.args)
+	}
+	return b.String()
+}
+
+// writeValues writes the values v holds at any depth, one per line, without
+// the names they are filed under.
+func writeValues(b *strings.Builder, v any) {
+	switch v := v.(type) {
+	case map[string]any:
+		for _, inner := range v {
+			writeValues(b, inner)
+		}
+	case []any:
+		for _, inner := range v {
+			writeValues(b, inner)
+		}
+	case string:
+		b.WriteString(v)
+		b.WriteByte('\n')
+	case json.Number: // how a line is decoded: a number keeps the digits it was written with
+		b.WriteString(v.String())
+		b.WriteByte('\n')
+	case bool:
+		b.WriteString(strconv.FormatBool(v))
+		b.WriteByte('\n')
+	}
 }
 
 // turnMemory renders one turn as one memory of type action.

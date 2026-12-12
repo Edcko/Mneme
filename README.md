@@ -165,7 +165,7 @@ What becomes a memory:
 | One turn: what was heard, each tool that ran, what was answered or sent | One memory of type `action`, titled by the phrase that was heard, dated by its last event |
 | One note the assistant was asked to remember | One memory of type `note`, titled by its topic |
 | A newer note on the same topic | Replaces the older one: `recall` answers with the newer and lists what it `replaces` |
-| A request to forget a topic | Its notes leave the graph. The notes file keeps every line: removing the `forget` line by hand brings them back |
+| A request to forget a topic | Its notes leave the graph, and so do the earlier turns that mention the topic. The files keep every line: removing the `forget` line by hand brings them back |
 
 A journal memory has no project, no number and no entities: it is found by its
 words and by its time. In the text output it prints without a number.
@@ -181,6 +181,17 @@ which hold no journal memory.
 
 A turn is written as it happens, so the turn that asks a question is already
 in the journal when the question is answered and can be part of its own answer.
+
+**Forgetting.** A request to forget a topic takes out of the graph, besides the
+notes of that topic, every turn that began at or before the request and
+mentions the topic, the turn that asks to forget included. A turn mentions the
+topic when it holds every word of it, function words aside, in what was heard,
+said, sent or returned, or in a value a tool ran with. Each word is found the
+way `recall` finds it: as the beginning of a word when it has 4 characters or
+more, and by its singular. So a turn that used the word for another reason
+stops answering too. The names of tools, of their arguments and of sessions do
+not count, and a topic made of function words alone retires no turn. Nothing
+leaves the files, and what is said after the request is kept.
 
 **Private memories.** A turn is private when part of it never went through a
 cloud model: speech sent straight to a coding session, a permission decided by

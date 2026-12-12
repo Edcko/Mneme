@@ -164,3 +164,71 @@ func searchForms(terms []string) (prefixes, words []string) {
 	}
 	return prefixes, words
 }
+
+// Topic is a topic to look for in texts: its terms, each with the forms a
+// question searches a term by.
+type Topic struct {
+	terms []topicTerm
+}
+
+// topicTerm is one term of a topic as it is searched.
+type topicTerm struct {
+	prefixes, words []string
+}
+
+// NewTopic reads the terms of topic the way the terms of a question are read:
+// its words without function words and one-character words.
+func NewTopic(topic string) Topic {
+	var t Topic
+	for _, term := range terms(topic) {
+		prefixes, words := searchForms([]string{term})
+		t.terms = append(t.terms, topicTerm{prefixes: prefixes, words: words})
+	}
+	return t
+}
+
+// Empty reports whether the topic has no terms. No text mentions such a topic.
+func (t Topic) Empty() bool { return len(t.terms) == 0 }
+
+// MentionedIn reports whether words, the words of a text as Words returns
+// them, hold every term of the topic. A term is found the way a question finds
+// it: as the beginning of a word when it has 4 or more characters, as a whole
+// word when it is shorter, and by its singular form.
+func (t Topic) MentionedIn(words []string) bool {
+	if t.Empty() {
+		return false
+	}
+	for _, term := range t.terms {
+		if !term.in(words) {
+			return false
+		}
+	}
+	return true
+}
+
+// in reports whether one of words matches a form of the term.
+func (term topicTerm) in(words []string) bool {
+	for _, w := range words {
+		for _, whole := range term.words {
+			if w == whole {
+				return true
+			}
+		}
+		for _, prefix := range term.prefixes {
+			if strings.HasPrefix(w, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Words returns the words of text in order, in lower case and without
+// accents, which is how the terms of a topic are compared with them.
+func Words(text string) []string {
+	words := tokens(text)
+	for i, w := range words {
+		words[i] = fold(w)
+	}
+	return words
+}
