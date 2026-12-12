@@ -1,13 +1,17 @@
 # Mneme
 
 Mneme answers questions from the memories you keep in
-[engram](https://github.com/Gentleman-Programming/engram). It turns them into a
-temporal knowledge graph (which tools, languages, files and concepts your
-projects mention, what appears next to what, and when) and `mneme recall`
-returns the memories, links and entities that match a question.
+[engram](https://github.com/Gentleman-Programming/engram) and from the journal
+the voice assistant Akroa keeps of what it heard and did. It turns engram's
+memories into a temporal knowledge graph (which tools, languages, files and
+concepts your projects mention, what appears next to what, and when) and
+`mneme recall` returns the memories, links and entities that match a question,
+or the memories of a period of time.
 
 It is a companion, not a replacement. Mneme reads engram through
-`engram export`, keeps its own database, and never writes to engram.
+`engram export` and the journal from its files, keeps its own database, and
+never writes to either. Each source is optional: Mneme works with engram
+alone, with the journal alone, or with both.
 
 > **Status: early.** Recall matches words, not meaning, and entities come from
 > a fixed vocabulary: read [Known limits](#known-limits).
@@ -19,6 +23,7 @@ go build -o mneme ./cmd/mneme   # needs Go 1.27.4 or newer, and engram on your P
 
 ./mneme ingest                  # build or refresh the graph
 ./mneme recall "why did we choose kafka for the queue?"
+./mneme recall --since 2h       # what was remembered in the last two hours
 ./mneme search sqlite           # find entities
 ./mneme entity SQLite --project myproject
 ./mneme tui                     # browse it
@@ -31,9 +36,9 @@ runs only touch memories that changed and finish in about a second.
 
 | Command | What it does |
 |---------|--------------|
-| `mneme ingest [--project P] [--allow-empty]` | Refresh the graph from engram |
+| `mneme ingest [--project P] [--allow-empty]` | Refresh the graph from engram and from [the journal](#the-assistants-journal) |
 | `mneme search [text...] [--project P] [--type T] [--limit N]` | List entities, most mentioned first |
-| `mneme recall [--project P] [--limit N] [--json] [--max-age D] [--no-refresh] [--] <question...>` | Answer a question from the memories ([details](#ask-a-question)) |
+| `mneme recall [--project P] [--since T] [--until T] [--source S] [--limit N] [--json] [--max-age D] [--no-refresh] [--] [question...]` | Answer a question from the memories, or list them by time and source ([details](#ask-a-question)) |
 | `mneme entity <ref> [--project P]` | Show an entity, its relations and the memories that mention it |
 | `mneme traverse <ref> [--project P] [--depth N] [--max-nodes N]` | Walk the neighborhood of an entity |
 | `mneme history <ref> [--project P]` | Show every period in which a relation of the entity held |
@@ -82,30 +87,108 @@ question, without regard to case and accents, and answers with:
 
 | Option | Default | Meaning |
 |--------|---------|---------|
-| `--project P` | every project | Restrict to a project. The name is matched without regard to case and accents and means every project it matches that way. A name that matches none restricts nothing, and a warning says so. |
+| `--project P` | every project | Restrict to a project. The name is matched without regard to case and accents and means every project it matches that way. A name that matches none restricts nothing, and a warning says so. The journal has no projects, so no journal memory answers. |
+| `--since T` | | Only memories from `T` on, by the memory's own time. |
+| `--until T` | | Only memories up to `T`. |
+| `--source S` | every source | Only memories of one source: `engram` or `journal`. |
 | `--limit N` | `5` | How many memories, at most `20`. |
 | `--json` | off | Print one line with one JSON document instead of text. |
-| `--max-age D` | `10m` | Refresh the graph from engram first when the last refresh is older than this (`90s`, `2h`). `0` always refreshes. |
-| `--no-refresh` | off | Answer from what is stored, whatever its age. |
+| `--max-age D` | `10m` | Refresh the graph from engram first when the last refresh is older than this (`90s`, `2h`). `0` always refreshes. It governs engram alone. |
+| `--no-refresh` | off | Answer from what is stored, whatever its age. Nothing is read: neither engram nor the journal. |
 | `--` | | Everything after it belongs to the question, even if it looks like an option. |
+
+`T` is one of three things:
+
+| Form | Example | Means |
+|------|---------|-------|
+| A span | `30m`, `2h`, `3d`, `1w` | That long before now |
+| A date | `2026-12-11` | In local time: its first instant for `--since`, its last for `--until` |
+| A time | `2026-12-11T08:30:00-06:00` | That instant (RFC 3339) |
+
+With `--since`, `--until` or `--source` the question may be left out: the
+memories in scope are then listed, newest first, up to `--limit`.
+
+```sh
+mneme recall --since 2h                      # the last two hours, newest first
+mneme recall --source journal --since 1d     # what the assistant heard and did today
+mneme recall --until 2026-12-11 deploy       # "deploy", up to the end of that day
+```
 
 A refresh that fails does not fail the command: the answer comes from what is
 stored and a warning says so. Warnings go to stderr, or into `warnings` with
-`--json`. A question with no words to search for (only words such as "the" or
-"de") is a usage error.
+`--json`. Without `--since`, `--until` and `--source`, a question with no words
+to search for (only words such as "the" or "de") is a usage error. So is a
+value none of the three options understands, and a `--since` later than
+`--until`.
+
+The journal is read on every `recall` that can return its memories (no
+`--project`, and `--source` not `engram`), unless `--no-refresh` is given.
+`recall --source journal` never runs engram.
 
 The JSON document, for programs:
 
 | Field | Content |
 |-------|---------|
 | `question`, `project` | What was asked, as given |
-| `terms` | The words that were searched for |
+| `since`, `until`, `source` | The window and the source, when they were given; the times in UTC |
+| `terms` | The words that were searched for; empty when the memories were listed |
 | `entities[]` | `name`, `type`, `mentions`, `projects` (omitted when the answer covers one project), `associated[]` (`name`, `type`, `weight`: the number of memories where both appear) |
-| `memories[]` | `id` (engram's sync id), `ref` (engram's observation id), `title`, `type`, `project`, `updated_at`, `excerpt`, `replaces[]` (`ref`, `title`), `links[]` (`kind`, `ref`, `title`, `confidence`, `reason`) |
+| `memories[]` | `id` (engram's sync id; `journal:turn:…` or `journal:note:…` for the journal), `ref` (engram's observation id; `0` for the journal), `title`, `type`, `project`, `updated_at`, `source` (`engram` or `journal`), `private` (`true`, or omitted), `excerpt`, `replaces[]` (`ref`, `title`), `links[]` (`kind`, `ref`, `title`, `confidence`, `reason`) |
 | `graph` | `memories` stored for what the answer covers and `ingested_at`, the last finished refresh |
 | `warnings[]` | Omitted when there is none |
 
 `entities` and `memories` are always arrays, never `null`. Times are UTC.
+
+For a private memory, `title` is a safe line and `excerpt` is private text: a
+program that hands the answer to a model outside this machine must leave the
+`excerpt` of every private memory out. See [the journal](#the-assistants-journal).
+
+## The assistant's journal
+
+The journal is the private record the voice assistant Akroa keeps of what it
+heard, what it did and what it was asked to remember. Mneme reads it as a
+second source next to engram and answers over both with one `recall`. Mneme
+only reads those files.
+
+| Where Mneme looks, in this order | |
+|---|---|
+| `MNEME_JOURNAL_DIR` | When set |
+| `AKROA_MEMORY_DIR` | The assistant's own variable: it starts `mneme` with its environment |
+| `~/.local/share/akroa/memory` | The assistant's default |
+
+What becomes a memory:
+
+| In the journal | In Mneme |
+|---|---|
+| One turn: what was heard, each tool that ran, what was answered or sent | One memory of type `action`, titled by the phrase that was heard, dated by its last event |
+| One note the assistant was asked to remember | One memory of type `note`, titled by its topic |
+| A newer note on the same topic | Replaces the older one: `recall` answers with the newer and lists what it `replaces` |
+| A request to forget a topic | Its notes leave the graph; the journal keeps the lines, so it can be undone there |
+
+A journal memory has no project, no number and no entities: it is found by its
+words and by its time. In the text output it prints without a number.
+
+**Private memories.** A turn is private when part of it never went through a
+cloud model: speech sent straight to a coding session, a permission decided by
+voice, a turn handled by a local model. Its title is a safe line that quotes
+nothing; its text is shown only by `mneme recall`, marked `(private)`.
+
+The journal is reachable only through `mneme recall` on this machine. Mneme's
+MCP server and TUI do not show memory text today, and that stays.
+
+**Ingesting.** `mneme ingest` runs engram, then the journal, and prints one
+report under `engram:` and one under `journal:`. `mneme ingest --project P`
+leaves the journal out, because it has no projects. When engram is not
+installed and there is a journal, that is a warning and the command succeeds.
+A line of the journal that cannot be read is skipped with a warning that names
+the file and the line, never the text.
+
+**Deleting.** Mneme's database holds a copy of the journal's text. Delete a
+daily file, or the whole directory, and its memories leave the graph the next
+time the journal is read: at the next `mneme ingest`, or at the next
+`mneme recall` that reads it. To leave nothing behind in the database file,
+delete `mneme.db` together with `mneme.db-wal` and `mneme.db-shm`:
+`mneme ingest` builds it again from what is left.
 
 ## Use it from an agent (MCP)
 
@@ -133,7 +216,8 @@ refresh is older than one minute, so agents never have to run `ingest`. Run
 takes much longer than a refresh, and the first tool call would wait for it.
 
 Evidence is returned as engram observation ids; fetch the text with engram's
-`mem_get_observation`.
+`mem_get_observation`. The journal's memories have no entities, so none of
+them appears here.
 
 ## Configuration
 
@@ -141,24 +225,29 @@ Evidence is returned as engram observation ids; fetch the text with engram's
 |----------|---------|---------|
 | `MNEME_DATA_DIR` | `~/.mneme` | Directory of Mneme's database (`mneme.db`) |
 | `MNEME_ENGRAM_BIN` | `engram` | The engram executable to read from |
+| `MNEME_JOURNAL_DIR` | `$AKROA_MEMORY_DIR`, then `~/.local/share/akroa/memory` | Directory of the assistant's journal |
 
 The data directory and the database are created for their owner only, because
 the database holds a copy of the text of your memories. A database written by
 an earlier version is upgraded in place the first time it is opened, and closed
-to everybody but its owner; the memories' text arrives with the next `ingest`.
+to everybody but its owner. An earlier `mneme` then refuses the file, because
+its shape is newer than the one it knows: to go back, delete `mneme.db` and run
+`mneme ingest` with the earlier program.
 
 ## How it works
 
 | Topic | Decision |
 |-------|----------|
 | Reading engram | One `engram export` into a private temporary directory that is removed afterwards. No other engram command is ever run. |
+| Reading the journal | Its files are read as they are, whole, at every run. A last line that is not finished is left for the next run: the assistant may be writing it. |
+| Sources | Every memory belongs to one source, engram or the journal. A run of one source never changes or removes a memory of the other. |
 | Staying in sync | Each memory has a fingerprint. An unchanged memory costs no write. |
 | Memory text | Mneme keeps the type, title and text of each memory in its own database, with a full-text index, so a question needs neither engram nor the network. The copy is removed when engram no longer has the memory. |
 | Judged links | The links between memories that a judge settled in engram are imported: `related`, `compatible`, `scoped`, `supersedes`, `conflicts_with`. Pending ones and `not_conflict` are left out. |
 | Links between projects | `ingest --project P` reads only project P from engram, and engram leaves out of that the links that reach another project. Such links, and what they replace, are imported by `ingest` without `--project` and stay as that run left them in between. |
 | Superseded memories | When a judged link says a memory supersedes another, the older one stops contributing facts to the graph. It stays stored and searchable, and `recall` answers with the one that replaced it. |
 | Changed memories | Relations the memory no longer states are invalidated, never deleted, so history survives. |
-| Deleted memories | Their relations are invalidated and their mentions removed. An empty export never retires the graph unless you pass `--allow-empty`. |
+| Deleted memories | Their relations are invalidated and their mentions removed. An empty export never retires the graph unless you pass `--allow-empty`. A journal with no files retires its memories without it: deleting the files is how the journal is pruned. |
 | Reading facts | Several memories can state the same relation. You see it once, valid while any memory states it. |
 | Identity | An entity is unique per project, type and normalized name. Names are never merged by similarity. |
 | Communities | Computed when asked, from the active relations. |
@@ -178,6 +267,11 @@ to everybody but its owner; the memories' text arrives with the next `ingest`.
   says they appear together, not that one uses or depends on the other.
 - **Session summaries are long** and match many questions, so they often rank
   among the answers.
+- **The journal is read whole at every run**, and so at every `recall` that
+  reads it. That is fast for months of use and will need an index of what was
+  already read when the journal grows large.
+- **Journal memories have no entities.** The rules know the vocabulary of
+  software projects, not of what a voice assistant does.
 
 The extractor sits behind a port (`extract.Extractor`) and carries a version
 (`rules-2`). Replacing it re-derives the graph on the next `ingest`; relations
@@ -193,7 +287,7 @@ internal/extract       the extraction port; rules/ is the rule-based extractor
 internal/ingest        use case: bring a memory snapshot into the graph
 internal/query         use case: search, detail, traversal, history, communities
 internal/recall        use case: answer a question from the memories and the graph
-internal/adapter       engram (source), sqlite (store), cli, mcp, tui
+internal/adapter       engram and journal (sources), sqlite (store), cli, mcp, tui
 ```
 
 The core (`graph`, `extract`, `ingest`, `query`, `recall`) imports only the
@@ -209,8 +303,8 @@ go test ./...       # add -short to skip the test that runs the real engram
 ```
 
 The engram integration test runs `engram export` against an empty store in a
-temporary directory (`ENGRAM_DATA_DIR`). No test reads your memories or your
-graph.
+temporary directory (`ENGRAM_DATA_DIR`). No test reads your memories, your
+journal or your graph.
 
 ## License
 

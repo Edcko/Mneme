@@ -10,6 +10,7 @@ import (
 
 	"github.com/Edcko/Mneme/internal/adapter/cli"
 	"github.com/Edcko/Mneme/internal/adapter/engram"
+	"github.com/Edcko/Mneme/internal/adapter/journal"
 	"github.com/Edcko/Mneme/internal/adapter/sqlite"
 	"github.com/Edcko/Mneme/internal/extract/rules"
 	"github.com/Edcko/Mneme/internal/graph"
@@ -23,11 +24,17 @@ import (
 // creates neither the data directory nor the database.
 type lazyGraph struct {
 	getenv func(string) string
+	// journalDir is the directory of the assistant's journal, empty when the
+	// environment names none; journalExists tells whether it is there.
+	journalDir    string
+	journalExists bool
 
 	once     sync.Once
 	store    *sqlite.Store
 	queries  *query.Service
 	ingester *ingest.Service
+	// journal ingests the journal; nil when the environment names none.
+	journal  *ingest.Service
 	recaller *recall.Service
 	err      error
 }
@@ -61,6 +68,15 @@ func (g *lazyGraph) open() error {
 	g.ingester = ingest.NewService(source, extractor, store)
 	// A recall refreshes the graph through the same ingestion as `mneme ingest`.
 	g.recaller = recall.NewService(store, extractor, g.ingester)
+	if g.journalDir != "" {
+		// Each source sees the store as its own: a run of the journal never
+		// retires or replaces what engram stored, and the reverse. A directory
+		// that is not there is an empty journal: a run then removes what the
+		// graph kept of one that was deleted.
+		g.journal = ingest.NewService(
+			journal.New(journal.Options{Dir: g.journalDir}), noFacts{}, store.ForSource(graph.SourceJournal))
+		g.recaller.Journal = g.journal
+	}
 	return nil
 }
 

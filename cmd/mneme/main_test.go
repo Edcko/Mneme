@@ -299,7 +299,7 @@ func TestTheDatabaseIsPrivateEvenInAnOpenDirectory(t *testing.T) {
 func TestHelpDocumentsTheEnvironmentVariables(t *testing.T) {
 	h := newHarness(t)
 	help := h.mustRun("help")
-	for _, name := range []string{envDataDir, envEngramBin} {
+	for _, name := range []string{envDataDir, envEngramBin, envJournalDir} {
 		if !strings.Contains(help, name) {
 			t.Errorf("the help does not mention %s:\n%s", name, help)
 		}
@@ -353,8 +353,12 @@ func TestIngestingFromSeveralProcessesAtOnceBuildsTheSameGraph(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			cmd := exec.Command(os.Args[0], "ingest")
+			// The processes get the environment of the test run, which names
+			// a real home: point the journal at a place that does not exist,
+			// so that no test reads the journal of whoever runs it.
 			cmd.Env = append(os.Environ(), asBinary+"=1",
-				envDataDir+"="+h.env[envDataDir], envEngramBin+"="+h.env[envEngramBin])
+				envDataDir+"="+h.env[envDataDir], envEngramBin+"="+h.env[envEngramBin],
+				envJournalDir+"="+filepath.Join(h.env[envDataDir], "no-journal"))
 			if out, err := cmd.CombinedOutput(); err != nil {
 				failures <- fmt.Sprintf("%v\n%s", err, out)
 			}
