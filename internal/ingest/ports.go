@@ -28,6 +28,9 @@ type Memory struct {
 	SupersededBy string
 	// SupersededAt is when the replacement was established; zero when unknown.
 	SupersededAt time.Time
+	// Private marks a memory whose text must not leave the machine. Its Title
+	// is then a safe line that holds none of that text.
+	Private bool
 }
 
 // Live reports whether the memory still contributes facts to the graph.
@@ -62,6 +65,9 @@ type Snapshot struct {
 	// Links holds every link between memories of the scope, of any kind and
 	// status. The ingestion decides which ones to keep.
 	Links []Link
+	// Warnings say what the source held and could not read, such as a
+	// malformed record. What they name is not in Memories.
+	Warnings []string
 }
 
 // Source reads memories from an external memory system.
@@ -69,6 +75,9 @@ type Source interface {
 	// Snapshot returns every memory of project and the links between them, or
 	// of all projects when project is empty. The result must be complete: a
 	// memory or link missing from it is treated as removed from the source.
+	//
+	// A source that cannot be read at all, such as a program that is not
+	// installed, reports it with Unavailable.
 	Snapshot(ctx context.Context, project string) (Snapshot, error)
 }
 
@@ -115,6 +124,10 @@ type Applied struct {
 // Content, searchable by word), the ID of the memory that replaced it, if any,
 // and its fingerprint. A memory is either current, and then it contributes
 // facts, or superseded, and then it contributes none.
+//
+// A Graph is the store as one source sees it: every method reads and writes
+// the memories of that source alone, so a run never retires or replaces what
+// another source stored.
 type Graph interface {
 	// Fingerprints returns memory ID to fingerprint for every stored memory of
 	// project, current or superseded, or of all projects when project is empty.

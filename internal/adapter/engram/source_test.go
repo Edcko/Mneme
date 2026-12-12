@@ -364,6 +364,10 @@ func TestMissingExecutableNamesIt(t *testing.T) {
 	if !errors.Is(err, exec.ErrNotFound) && !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("error does not unwrap to a not-found cause: %v", err)
 	}
+	// Another source can still be read when engram is not installed.
+	if !errors.Is(err, ingest.ErrSourceUnavailable) {
+		t.Errorf("a missing executable is not reported as an unavailable source: %v", err)
+	}
 }
 
 func TestMissingFileSaysSo(t *testing.T) {

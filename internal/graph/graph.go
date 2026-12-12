@@ -92,6 +92,15 @@ type MemoryRef struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
+// The sources a stored memory can come from.
+const (
+	// SourceEngram is engram, the memory of the coding agents.
+	SourceEngram = "engram"
+	// SourceJournal is the journal the assistant keeps of what it heard, what
+	// it did and what it was asked to remember.
+	SourceJournal = "journal"
+)
+
 // Document is a stored memory with its text.
 type Document struct {
 	MemoryRef
@@ -99,6 +108,12 @@ type Document struct {
 	// SupersededBy is the ID of the memory that replaced this one. It is empty
 	// for a current memory.
 	SupersededBy string `json:"superseded_by,omitempty"`
+	// Source is the source the memory came from, such as SourceEngram.
+	Source string `json:"source,omitempty"`
+	// Private marks a memory whose text must not leave the machine. Its Title
+	// is then a safe line that holds none of that text; its Content does hold
+	// it.
+	Private bool `json:"private,omitempty"`
 }
 
 // LinkKind says how two memories relate, in the words of the memory source.

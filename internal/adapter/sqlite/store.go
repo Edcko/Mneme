@@ -183,6 +183,11 @@ func applySchema(db *sql.DB) (migrated bool, err error) {
 			return false, err
 		}
 	}
+	if version == 2 {
+		if _, err := tx.Exec(migrateV2); err != nil {
+			return false, err
+		}
+	}
 	if _, err := tx.Exec(schema); err != nil {
 		return false, err
 	}
@@ -203,9 +208,9 @@ func (s *Store) Close() error { return s.db.Close() }
 // ---- write side ----
 
 // Fingerprints implements ingest.Graph.
-func (s *Store) Fingerprints(ctx context.Context, project string) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, fingerprint FROM memories WHERE (?1 = '' OR project = ?1)`, project)
+func (v *view) Fingerprints(ctx context.Context, project string) (map[string]string, error) {
+	rows, err := v.db.QueryContext(ctx,
+		`SELECT id, fingerprint FROM memories WHERE source = ?2 AND (?1 = '' OR project = ?1)`, project, v.source)
 	if err != nil {
 		return nil, err
 	}
@@ -226,26 +231,34 @@ type relKey struct {
 	predicate      string
 }
 
-// alreadyStored reports whether the memory is stored with this fingerprint.
-func alreadyStored(ctx context.Context, tx *sql.Tx, id, fingerprint string) (bool, error) {
-	var stored string
-	err := tx.QueryRowContext(ctx, `SELECT fingerprint FROM memories WHERE id = ?`, id).Scan(&stored)
+// alreadyStored reports whether the memory is stored with this fingerprint. A
+// memory that another source stored under the same ID is an error: it is never
+// overwritten.
+func alreadyStored(ctx context.Context, tx *sql.Tx, id, source, fingerprint string) (bool, error) {
+	var stored, owner string
+	err := tx.QueryRowContext(ctx, `SELECT fingerprint, source FROM memories WHERE id = ?`, id).Scan(&stored, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	return err == nil && stored == fingerprint, err
+	if err != nil {
+		return false, err
+	}
+	if owner != source {
+		return false, fmt.Errorf("sqlite: memory %s belongs to source %q, not to %q", id, owner, source)
+	}
+	return stored == fingerprint, nil
 }
 
 // putMemory writes the record of m: its reference, its text and the memory
 // that replaced it, if any.
-func putMemory(ctx context.Context, tx *sql.Tx, m ingest.Memory, fingerprint, supersededBy string) error {
+func putMemory(ctx context.Context, tx *sql.Tx, source string, m ingest.Memory, fingerprint, supersededBy string) error {
 	_, err := tx.ExecContext(ctx, `
-		INSERT INTO memories(id, ref, project, type, title, content, updated_at, fingerprint, superseded_by)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO memories(id, ref, project, type, title, content, updated_at, fingerprint, superseded_by, source, private)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET ref = excluded.ref, project = excluded.project, type = excluded.type,
 			title = excluded.title, content = excluded.content, updated_at = excluded.updated_at,
-			fingerprint = excluded.fingerprint, superseded_by = excluded.superseded_by`,
-		m.ID, m.Ref, m.Project, m.Type, m.Title, m.Content, fmtTime(m.UpdatedAt), fingerprint, supersededBy)
+			fingerprint = excluded.fingerprint, superseded_by = excluded.superseded_by, private = excluded.private`,
+		m.ID, m.Ref, m.Project, m.Type, m.Title, m.Content, fmtTime(m.UpdatedAt), fingerprint, supersededBy, source, m.Private)
 	return err
 }
 
@@ -262,15 +275,15 @@ func invalidateRelations(ctx context.Context, tx *sql.Tx, memoryID string, at ti
 }
 
 // Apply implements ingest.Graph.
-func (s *Store) Apply(ctx context.Context, m ingest.Memory, fingerprint string, d ingest.Derived) (ingest.Applied, error) {
+func (v *view) Apply(ctx context.Context, m ingest.Memory, fingerprint string, d ingest.Derived) (ingest.Applied, error) {
 	var res ingest.Applied
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := v.db.BeginTx(ctx, nil)
 	if err != nil {
 		return res, err
 	}
 	defer tx.Rollback()
 
-	if same, err := alreadyStored(ctx, tx, m.ID, fingerprint); err != nil {
+	if same, err := alreadyStored(ctx, tx, m.ID, v.source, fingerprint); err != nil {
 		return res, err
 	} else if same {
 		return ingest.Applied{Unchanged: true}, nil
@@ -291,7 +304,7 @@ func (s *Store) Apply(ctx context.Context, m ingest.Memory, fingerprint string, 
 		ids[e.EntityKey] = id
 	}
 
-	if err := putMemory(ctx, tx, m, fingerprint, ""); err != nil {
+	if err := putMemory(ctx, tx, v.source, m, fingerprint, ""); err != nil {
 		return res, err
 	}
 
@@ -369,15 +382,15 @@ func (s *Store) Apply(ctx context.Context, m ingest.Memory, fingerprint string, 
 }
 
 // Retire implements ingest.Graph.
-func (s *Store) Retire(ctx context.Context, memoryID string, at time.Time) (ingest.Applied, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+func (v *view) Retire(ctx context.Context, memoryID string, at time.Time) (ingest.Applied, error) {
+	tx, err := v.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ingest.Applied{}, err
 	}
 	defer tx.Rollback()
 
 	var one int
-	err = tx.QueryRowContext(ctx, `SELECT 1 FROM memories WHERE id = ?`, memoryID).Scan(&one)
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM memories WHERE id = ? AND source = ?`, memoryID, v.source).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ingest.Applied{}, nil
 	}
@@ -401,22 +414,22 @@ func (s *Store) Retire(ctx context.Context, memoryID string, at time.Time) (inge
 }
 
 // Supersede implements ingest.Graph.
-func (s *Store) Supersede(ctx context.Context, m ingest.Memory, fingerprint string, at time.Time) (ingest.Applied, error) {
+func (v *view) Supersede(ctx context.Context, m ingest.Memory, fingerprint string, at time.Time) (ingest.Applied, error) {
 	if m.SupersededBy == "" {
 		return ingest.Applied{}, fmt.Errorf("sqlite: supersede %s: no replacement given", m.ID)
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := v.db.BeginTx(ctx, nil)
 	if err != nil {
 		return ingest.Applied{}, err
 	}
 	defer tx.Rollback()
 
-	if same, err := alreadyStored(ctx, tx, m.ID, fingerprint); err != nil {
+	if same, err := alreadyStored(ctx, tx, m.ID, v.source, fingerprint); err != nil {
 		return ingest.Applied{}, err
 	} else if same {
 		return ingest.Applied{Unchanged: true}, nil
 	}
-	if err := putMemory(ctx, tx, m, fingerprint, m.SupersededBy); err != nil {
+	if err := putMemory(ctx, tx, v.source, m, fingerprint, m.SupersededBy); err != nil {
 		return ingest.Applied{}, err
 	}
 	n, err := invalidateRelations(ctx, tx, m.ID, at)
@@ -433,8 +446,14 @@ func (s *Store) Supersede(ctx context.Context, m ingest.Memory, fingerprint stri
 }
 
 // SetLinks implements ingest.Graph.
-func (s *Store) SetLinks(ctx context.Context, project string, links []graph.Link) (int, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
+func (v *view) SetLinks(ctx context.Context, project string, links []graph.Link) (int, error) {
+	if !v.isEngram() {
+		if len(links) > 0 {
+			return 0, fmt.Errorf("sqlite: the %s source has no links to store", v.source)
+		}
+		return 0, nil
+	}
+	tx, err := v.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -511,8 +530,12 @@ func storedLinks(ctx context.Context, tx *sql.Tx) (map[string]storedLink, error)
 }
 
 // MarkIngested implements ingest.Graph.
-func (s *Store) MarkIngested(ctx context.Context, project string, at time.Time) error {
-	_, err := s.db.ExecContext(ctx, `
+func (v *view) MarkIngested(ctx context.Context, project string, at time.Time) error {
+	if !v.isEngram() {
+		// Only engram has a freshness mark; the journal is read on every recall.
+		return nil
+	}
+	_, err := v.db.ExecContext(ctx, `
 		INSERT INTO runs(project, finished_at) VALUES (?, ?)
 		ON CONFLICT(project) DO UPDATE SET finished_at = excluded.finished_at`, project, fmtTime(at))
 	return err
@@ -755,7 +778,7 @@ func (s *Store) Stats(ctx context.Context, project string) (graph.Stats, error) 
 
 // ---- recall side ----
 
-const documentCols = `m.id, m.ref, m.title, m.type, m.project, m.updated_at, m.content, m.superseded_by`
+const documentCols = `m.id, m.ref, m.title, m.type, m.project, m.updated_at, m.content, m.superseded_by, m.source, m.private`
 
 func scanDocuments(rows *sql.Rows) ([]graph.Document, error) {
 	defer rows.Close()
@@ -763,7 +786,7 @@ func scanDocuments(rows *sql.Rows) ([]graph.Document, error) {
 	for rows.Next() {
 		var d graph.Document
 		var at string
-		if err := rows.Scan(&d.ID, &d.Ref, &d.Title, &d.Type, &d.Project, &at, &d.Content, &d.SupersededBy); err != nil {
+		if err := rows.Scan(&d.ID, &d.Ref, &d.Title, &d.Type, &d.Project, &at, &d.Content, &d.SupersededBy, &d.Source, &d.Private); err != nil {
 			return nil, err
 		}
 		t, err := parseTime(at)
@@ -790,8 +813,46 @@ func matchTerm(text string) (string, bool) {
 	return `"` + strings.ReplaceAll(text, `"`, `""`) + `"`, true
 }
 
+// scopeFilter narrows documents by project, source and time window. Its
+// parameters are ?1 to ?5, bound by scopeArgs. Times compare as text, which is
+// exact because fmtTime is fixed-width UTC; a zero time leaves its side open.
+const scopeFilter = `(?1 = 0 OR (m.project <> '' AND m.project IN (SELECT value FROM json_each(?2))))
+	AND (?3 = '' OR m.source = ?3)
+	AND (?4 = '' OR m.updated_at >= ?4)
+	AND (?5 = '' OR m.updated_at <= ?5)`
+
+func scopeArgs(q recall.DocumentQuery) []any {
+	projects := q.Projects
+	if projects == nil {
+		projects = []string{}
+	}
+	var since, until string
+	if !q.Since.IsZero() {
+		since = fmtTime(q.Since)
+	}
+	if !q.Until.IsZero() {
+		until = fmtTime(q.Until)
+	}
+	return []any{len(projects), jsonStrings(projects), q.Source, since, until}
+}
+
 // SearchDocuments implements recall.Store.
 func (s *Store) SearchDocuments(ctx context.Context, q recall.DocumentQuery) ([]graph.Document, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = -1
+	}
+	if q.Newest {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT `+documentCols+` FROM memories m
+			WHERE `+scopeFilter+`
+			ORDER BY m.updated_at DESC, m.id
+			LIMIT ?6`, append(scopeArgs(q), limit)...)
+		if err != nil {
+			return nil, err
+		}
+		return scanDocuments(rows)
+	}
 	var terms []string
 	for _, w := range q.Words {
 		if t, ok := matchTerm(w); ok {
@@ -806,21 +867,12 @@ func (s *Store) SearchDocuments(ctx context.Context, q recall.DocumentQuery) ([]
 	if len(terms) == 0 {
 		return []graph.Document{}, nil
 	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = -1
-	}
-	projects := q.Projects
-	if projects == nil {
-		projects = []string{}
-	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+documentCols+`
 		FROM memories_fts f JOIN memories m ON m.seq = f.rowid
-		WHERE memories_fts MATCH ?1
-			AND (?2 = 0 OR m.project IN (SELECT value FROM json_each(?3)))
+		WHERE memories_fts MATCH ?6 AND `+scopeFilter+`
 		ORDER BY bm25(memories_fts, 10.0, 1.0), m.updated_at DESC, m.id
-		LIMIT ?4`, strings.Join(terms, " OR "), len(projects), jsonStrings(projects), limit)
+		LIMIT ?7`, append(scopeArgs(q), strings.Join(terms, " OR "), limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -913,8 +965,11 @@ func scanLinks(rows *sql.Rows) ([]graph.Link, error) {
 // OutsideReplacements implements ingest.Graph. Only a link between a memory
 // and the replacement recorded for it counts: a run over every project chose
 // that replacement among every link it saw.
-func (s *Store) OutsideReplacements(ctx context.Context, project string) ([]graph.Link, error) {
-	rows, err := s.db.QueryContext(ctx, `
+func (v *view) OutsideReplacements(ctx context.Context, project string) ([]graph.Link, error) {
+	if !v.isEngram() {
+		return []graph.Link{}, nil
+	}
+	rows, err := v.db.QueryContext(ctx, `
 		SELECT `+linkCols+`
 		FROM memories m
 		JOIN links l ON l.target = m.id AND l.source = m.superseded_by AND l.kind = ?2

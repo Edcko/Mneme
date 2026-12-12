@@ -101,7 +101,7 @@ func (s *Source) Snapshot(ctx context.Context, project string) (ingest.Snapshot,
 			return none, nil
 		}
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist) {
-			return none, fmt.Errorf("engram: executable %q not found: %w", s.bin, err)
+			return none, ingest.Unavailable(fmt.Errorf("engram: executable %q not found: %w", s.bin, err))
 		}
 		if msg := strings.TrimSpace(string(out)); msg != "" {
 			return none, fmt.Errorf("engram: export failed: %w: %s", err, msg)

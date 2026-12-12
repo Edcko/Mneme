@@ -23,7 +23,27 @@ var (
 	// ErrPartial reports that the run finished but some memories failed. The
 	// Report returned with it holds the counts and the first failures.
 	ErrPartial = errors.New("ingest: some memories could not be ingested")
+
+	// ErrSourceUnavailable reports that the source could not be read at all,
+	// as when its program is not installed. Nothing was changed. A caller that
+	// has another source may go on with that one.
+	ErrSourceUnavailable = errors.New("ingest: the memory source is not available")
 )
+
+// Unavailable marks err as ErrSourceUnavailable. The message and the cause of
+// err stay as they are. Unavailable(nil) is nil.
+func Unavailable(err error) error {
+	if err == nil {
+		return nil
+	}
+	return unavailable{err}
+}
+
+type unavailable struct{ error }
+
+func (u unavailable) Unwrap() error { return u.error }
+
+func (u unavailable) Is(target error) bool { return target == ErrSourceUnavailable }
 
 // maxFailures caps how many failure messages a Report keeps.
 const maxFailures = 5
@@ -58,6 +78,8 @@ type Report struct {
 	LinksChanged int
 	// Failures holds the first failure messages.
 	Failures []string
+	// Warnings repeats what the source held and could not read.
+	Warnings []string
 	Duration time.Duration
 }
 
@@ -103,6 +125,7 @@ func (s *Service) Run(ctx context.Context, o Options) (Report, error) {
 	if err != nil {
 		return r, fmt.Errorf("ingest: read snapshot: %w", err)
 	}
+	r.Warnings = snapshot.Warnings
 	known, err := s.g.Fingerprints(ctx, o.Project)
 	if err != nil {
 		return r, fmt.Errorf("ingest: read fingerprints: %w", err)
@@ -212,11 +235,18 @@ func (s *Service) write(ctx context.Context, m Memory, fingerprint string) (Appl
 
 // Fingerprint identifies the version of a memory as far as the graph is
 // concerned. It changes with the extractor version, with the fields that
-// decide which facts are derived, with the type the store keeps for recall and
-// with the memory that replaced it, and with nothing else.
+// decide which facts are derived, with the type the store keeps for recall,
+// with the memory that replaced it and with whether it is private, and with
+// nothing else.
 func Fingerprint(extractorVersion string, m Memory) string {
+	parts := []string{extractorVersion, m.Project, m.Type, m.Title, m.Content, m.SupersededBy}
+	if m.Private {
+		// Only a private memory adds a part, so the fingerprint of every
+		// other memory stays what it was before memories could be private.
+		parts = append(parts, "private")
+	}
 	h := sha256.New()
-	for _, part := range []string{extractorVersion, m.Project, m.Type, m.Title, m.Content, m.SupersededBy} {
+	for _, part := range parts {
 		// The length prefix keeps field boundaries from colliding.
 		fmt.Fprintf(h, "%d:", len(part))
 		io.WriteString(h, part)

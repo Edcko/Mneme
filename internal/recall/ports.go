@@ -5,6 +5,7 @@ package recall
 
 import (
 	"context"
+	"time"
 
 	"github.com/Edcko/Mneme/internal/graph"
 	"github.com/Edcko/Mneme/internal/ingest"
@@ -13,14 +14,28 @@ import (
 // DocumentQuery selects stored memories by the words of their title and
 // content. Matching ignores case and accents. A memory matches when it holds
 // at least one of Words or a word that begins with one of Prefixes.
+//
+// Projects, Source, Since and Until narrow the memories that can match. With
+// Newest the words are not looked at: the query lists what those four leave.
 type DocumentQuery struct {
 	// Words are matched as whole words.
 	Words []string
 	// Prefixes are matched against the beginning of words.
 	Prefixes []string
 	// Projects restricts to these projects, by their exact names; empty means
-	// every project.
+	// every project. A memory without a project, as every journal memory is,
+	// belongs to none of them.
 	Projects []string
+	// Source restricts to the memories of one source, such as
+	// graph.SourceJournal; empty means every source.
+	Source string
+	// Since and Until restrict to the memories whose UpdatedAt is not before
+	// Since and not after Until. A zero time leaves that side open.
+	Since time.Time
+	Until time.Time
+	// Newest lists the memories in scope instead of matching words: Words and
+	// Prefixes are ignored.
+	Newest bool
 	// Limit caps the number of results. It is always positive.
 	Limit int
 }
@@ -32,7 +47,12 @@ type Store interface {
 	// query it holds and the rarer those words are, and a word in the title
 	// counts more than one in the content. Ties go to the most recently
 	// updated memory, then to the lower ID. A query with neither words nor
-	// prefixes matches nothing.
+	// prefixes matches nothing, unless it asks for the newest.
+	//
+	// A query for the newest returns the memories in scope, current or
+	// superseded, most recently updated first, then by the lower ID.
+	//
+	// Every document comes with its Source and with whether it is Private.
 	//
 	// The words of q are data: whatever characters they hold, they are never
 	// read as query syntax.
@@ -43,7 +63,8 @@ type Store interface {
 	Projects(ctx context.Context) ([]string, error)
 
 	// Documents returns the stored memories with the given IDs, in no
-	// particular order. Unknown IDs are skipped.
+	// particular order, each with its Source and with whether it is Private.
+	// Unknown IDs are skipped.
 	Documents(ctx context.Context, ids []string) ([]graph.Document, error)
 
 	// Replaced returns the stored memories that the given ones replaced: the

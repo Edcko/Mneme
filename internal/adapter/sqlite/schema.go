@@ -6,7 +6,9 @@ package sqlite
 //	1: entities, memories (reference only), mentions, relations.
 //	2: memories keep their text, type and replacement; a word index over the
 //	   text; links between memories; the finished runs per scope.
-const schemaVersion = 2
+//	3: every memory belongs to a source (engram or the journal) and may be
+//	   private.
+const schemaVersion = 3
 
 // schema creates the current shape; every statement is idempotent.
 const schema = `
@@ -48,7 +50,9 @@ CREATE TABLE IF NOT EXISTS memories (
 	fingerprint   TEXT NOT NULL,
 	type          TEXT NOT NULL DEFAULT '',
 	content       TEXT NOT NULL DEFAULT '',
-	superseded_by TEXT NOT NULL DEFAULT ''
+	superseded_by TEXT NOT NULL DEFAULT '',
+	source        TEXT NOT NULL DEFAULT 'engram',
+	private       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_memories_project ON memories(project);
 CREATE INDEX IF NOT EXISTS idx_memories_superseded_by ON memories(superseded_by) WHERE superseded_by <> '';
@@ -126,4 +130,11 @@ const migrateV1Copy = `
 INSERT INTO memories(id, ref, project, title, updated_at, fingerprint)
 	SELECT id, ref, project, title, updated_at, '' FROM memories_v1 ORDER BY rowid;
 DROP TABLE memories_v1;
+`
+
+// migrateV2 gives a version-two file the two columns of version three. Every
+// memory it holds came from engram, which is what the defaults say.
+const migrateV2 = `
+ALTER TABLE memories ADD COLUMN source TEXT NOT NULL DEFAULT 'engram';
+ALTER TABLE memories ADD COLUMN private INTEGER NOT NULL DEFAULT 0;
 `

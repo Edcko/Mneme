@@ -68,6 +68,7 @@ func TestApplyStoresTheRecordAndItsText(t *testing.T) {
 	want := []graph.Document{{
 		MemoryRef: graph.MemoryRef{ID: "a", Ref: 7, Title: "Use journal", Type: "decision", Project: "p", UpdatedAt: at(3)},
 		Content:   "We chose WAL mode.\nSecond line.",
+		Source:    graph.SourceEngram,
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Documents = %+v, want %+v", got, want)

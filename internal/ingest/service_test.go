@@ -13,13 +13,14 @@ import (
 )
 
 type fakeSource struct {
-	mems  []Memory
-	links []Link
-	err   error
+	mems     []Memory
+	links    []Link
+	warnings []string
+	err      error
 }
 
 func (f *fakeSource) Snapshot(context.Context, string) (Snapshot, error) {
-	return Snapshot{Memories: f.mems, Links: f.links}, f.err
+	return Snapshot{Memories: f.mems, Links: f.links, Warnings: f.warnings}, f.err
 }
 
 // fakeExtractor reports the whole text as a single tool entity.
