@@ -283,6 +283,75 @@ func TestAPrivateTurnIsAnsweredWithItsSafeLineAsTitle(t *testing.T) {
 	}
 }
 
+// A note written without a cloud model is private: the safe line is its title
+// and its topic opens its text, so a question about the topic still finds it.
+// Being private changes neither what replaces a note nor what retires it.
+func TestAPrivateNoteIsFoundByItsTopicAndReplacedAndForgottenLikeAnyOther(t *testing.T) {
+	const safe = "Nota guardada con un cerebro local"
+	h := newHarness(t)
+	h.export("We use Redis as the queue for jobs.", "2026-11-01 10:00:00")
+	notes := filepath.Join(h.journal(), "notes.jsonl")
+	appendLines(t, notes,
+		`{"v":1,"id":"n0","at":"2026-12-12T11:40:00-06:00","kind":"remember","topic":"wifi","text":"la clave es abc","private":true,"summary":"`+safe+`"}`,
+		`{"v":1,"id":"n1","at":"2026-12-12T11:41:00-06:00","kind":"remember","topic":"editor","text":"Uso Neovim"}`,
+		`{"v":1,"id":"n2","at":"2026-12-12T11:42:00-06:00","kind":"remember","topic":"Editor","text":"Ahora uso Helix","private":true,"summary":"`+safe+`"}`)
+
+	// The topic of a private note is in no title: it is found in the text.
+	a := h.recall("--source", "journal", "wifi")
+	if got := memoryIDs(a); fmt.Sprint(got) != "[journal:note:n0]" {
+		t.Fatalf("recall wifi: memories = %v, want the private note of that topic", got)
+	}
+	if m := a.Memories[0]; !m.Private || m.Title != safe || !strings.Contains(m.Excerpt, "wifi: la clave es abc") {
+		t.Errorf("recall wifi: memory = %+v, want it private, titled by its safe line, its topic opening its text", m)
+	}
+
+	// A private note replaces an open one of its topic.
+	for _, question := range []string{"editor", "helix"} {
+		a := h.recall("--source", "journal", question)
+		if got := memoryIDs(a); fmt.Sprint(got) != "[journal:note:n2]" {
+			t.Fatalf("recall %s: memories = %v, want the private note alone", question, got)
+		}
+		m := a.Memories[0]
+		if !m.Private || m.Title != safe || !strings.Contains(m.Excerpt, "Editor: Ahora uso Helix") {
+			t.Errorf("recall %s: memory = %+v, want the private note with its text", question, m)
+		}
+		if len(m.Replaces) != 1 || m.Replaces[0].Title != "editor" {
+			t.Errorf("recall %s: replaces = %+v, want the open note of the same topic", question, m.Replaces)
+		}
+	}
+	out := h.mustRun("recall", "--no-refresh", "--source", "journal", "editor")
+	mustMatch(t, out, `\n  note  2026-12-12  `+safe+` \(private\)\n    Editor: Ahora uso Helix\n    replaces editor\n`)
+
+	// An open note replaces the private one, and names it by its safe line only.
+	appendLines(t, notes, `{"v":1,"id":"n3","at":"2026-12-12T11:43:00-06:00","kind":"remember","topic":"editor","text":"Volví a Neovim"}`)
+	a = h.recall("--source", "journal", "editor")
+	if got := memoryIDs(a); fmt.Sprint(got) != "[journal:note:n3]" || a.Memories[0].Private {
+		t.Fatalf("memories = %+v, want the newest note alone, not private", a.Memories)
+	}
+	named := false
+	for _, r := range a.Memories[0].Replaces {
+		named = named || r.Title == safe
+		if r.Title != safe && r.Title != "editor" {
+			t.Errorf("replaces %q, want only the safe line of the private note and the topic of the open one", r.Title)
+		}
+	}
+	if !named {
+		t.Errorf("replaces = %+v, want the private note under its safe line", a.Memories[0].Replaces)
+	}
+	if raw := h.mustRun("recall", "--no-refresh", "--json", "--source", "journal", "editor"); strings.Contains(raw, "Helix") {
+		t.Errorf("the answer holds the text of the private note that was replaced:\n%s", raw)
+	}
+
+	// A forget marked private is read without a warning and retires the topic.
+	appendLines(t, notes, `{"v":1,"id":"n4","at":"2026-12-12T11:44:00-06:00","kind":"forget","topic":"EDITOR","private":true,"summary":"Tema olvidado con un cerebro local"}`)
+	if code, _, stderr := h.run("ingest"); code != 0 || stderr != "" {
+		t.Fatalf("ingest exited %d with stderr %q, want no warning for a forget marked private", code, stderr)
+	}
+	if got := memoryIDs(h.recall("--source", "journal")); fmt.Sprint(got) != "[journal:note:n0]" {
+		t.Errorf("memories = %v after forgetting the topic, want only the note of the other topic", got)
+	}
+}
+
 func TestTheJournalIsReadOnEveryRecallThatMayAnswerFromIt(t *testing.T) {
 	h := newHarness(t)
 	h.export("We use Redis as the queue for jobs.", "2026-11-01 10:00:00")

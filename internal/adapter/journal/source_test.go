@@ -258,6 +258,43 @@ func TestForgetMarksEveryEarlierNoteOfTheTopic(t *testing.T) {
 	}
 }
 
+// Being private changes neither what replaces a note nor what retires it: the
+// topic decides. A forget may carry the marks of a private event too.
+func TestPrivateAndOpenNotesOfOneTopicReplaceAndRetireEachOther(t *testing.T) {
+	root := t.TempDir()
+	const marks = `,"private":true,"summary":"Nota guardada con un cerebro local"`
+	write(t, root, "notes.jsonl",
+		evt("n1", "2026-12-12T10:00:00Z", "remember", "", `,"topic":"editor","text":"Neovim"`)+
+			evt("n2", "2026-12-12T10:01:00Z", "remember", "", `,"topic":"Editor","text":"Helix"`+marks)+
+			evt("n3", "2026-12-12T10:02:00Z", "remember", "", `,"topic":"editor","text":"Zed"`)+
+			evt("n4", "2026-12-12T10:03:00Z", "remember", "", `,"topic":"clave","text":"abc"`+marks)+
+			evt("n5", "2026-12-12T10:04:00Z", "remember", "", `,"topic":"wifi","text":"xyz"`)+
+			evt("n6", "2026-12-12T10:05:00Z", "forget", "", `,"topic":"CLAVE"`)+
+			evt("n7", "2026-12-12T10:06:00Z", "forget", "", `,"topic":"Wifi","private":true,"summary":"Tema olvidado con un cerebro local"`))
+	s := snap(t, root)
+	if len(s.Warnings) != 0 {
+		t.Fatalf("warnings = %q, want none: a forget may be marked private", s.Warnings)
+	}
+	if len(s.Memories) != 5 {
+		t.Fatalf("%d memories, want the five notes and nothing for a forget", len(s.Memories))
+	}
+	for _, tt := range []struct {
+		id, title, content, supersededBy string
+		private, deleted                 bool
+	}{
+		{"journal:note:n1", "editor", "Neovim", "journal:note:n2", false, false},
+		{"journal:note:n2", "Nota guardada con un cerebro local", "Editor: Helix", "journal:note:n3", true, false},
+		{"journal:note:n3", "editor", "Zed", "", false, false},
+		{"journal:note:n4", "Nota guardada con un cerebro local", "clave: abc", "", true, true},
+		{"journal:note:n5", "wifi", "xyz", "", false, true},
+	} {
+		m := byID(t, s, tt.id)
+		if m.Title != tt.title || m.Content != tt.content || m.SupersededBy != tt.supersededBy || m.Private != tt.private || m.Deleted != tt.deleted {
+			t.Errorf("%s = %+v, want %+v", tt.id, m, tt)
+		}
+	}
+}
+
 func TestEventsAreReadInOrderAcrossFilesAndNotesLast(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "notes.jsonl", evt("n1", "2026-12-12T10:00:00Z", "remember", "", `,"topic":"a","text":"1"`))
