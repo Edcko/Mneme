@@ -123,13 +123,13 @@ func mustMatch(t *testing.T, text, pattern string) {
 
 func TestIngestThenQueryThroughEveryAdapter(t *testing.T) {
 	h := newHarness(t)
-	h.export("API depends on Redis.", "2026-11-01 10:00:00")
+	h.export("Built with Docker and Redis.", "2026-11-01 10:00:00")
 
 	report := h.mustRun("ingest")
 	mustMatch(t, report, `applied\s+1`)
 
 	detail := h.mustRun("entity", "Redis", "--project", "demo")
-	mustMatch(t, detail, `API -\[depende_de\]-> Redis`)
+	mustMatch(t, detail, `Docker -\[asociado_con\]-> Redis`)
 	// The evidence points back to the engram observation by its local id.
 	mustMatch(t, detail, `engram #7 2026-11-01 Queue choice`)
 
@@ -140,7 +140,7 @@ func TestIngestThenQueryThroughEveryAdapter(t *testing.T) {
 
 func TestIngestTwiceWithoutChangesWritesNothing(t *testing.T) {
 	h := newHarness(t)
-	h.export("API depends on Redis.", "2026-11-01 10:00:00")
+	h.export("Built with Docker and Redis.", "2026-11-01 10:00:00")
 	h.mustRun("ingest")
 
 	report := h.mustRun("ingest")
@@ -152,21 +152,21 @@ func TestIngestTwiceWithoutChangesWritesNothing(t *testing.T) {
 
 func TestARevisedMemoryInvalidatesItsOldRelationsAndKeepsThemAsHistory(t *testing.T) {
 	h := newHarness(t)
-	h.export("API depends on Redis.", "2026-11-01 10:00:00")
+	h.export("Built with Docker and Redis.", "2026-11-01 10:00:00")
 	h.mustRun("ingest")
 
-	h.export("API depends on Kafka.", "2026-11-05 09:00:00")
+	h.export("Built with Docker and Kafka.", "2026-11-05 09:00:00")
 	report := h.mustRun("ingest")
 	mustMatch(t, report, `relations added\s+1`)
 	mustMatch(t, report, `relations invalidated\s+1`)
 
-	history := h.mustRun("history", "API", "--project", "demo")
-	mustMatch(t, history, `API -\[depende_de\]-> Kafka\s+valid_from 2026-11-05\s+active`)
-	mustMatch(t, history, `API -\[depende_de\]-> Redis\s+valid_from 2026-11-01\s+invalid_at 2026-11-05`)
+	history := h.mustRun("history", "Docker", "--project", "demo")
+	mustMatch(t, history, `Docker -\[asociado_con\]-> Kafka\s+valid_from 2026-11-05\s+active`)
+	mustMatch(t, history, `Docker -\[asociado_con\]-> Redis\s+valid_from 2026-11-01\s+invalid_at 2026-11-05`)
 
 	// Only the current relation is part of the live graph.
-	detail := h.mustRun("entity", "API", "--project", "demo")
-	mustMatch(t, detail, `API -\[depende_de\]-> Kafka`)
+	detail := h.mustRun("entity", "Docker", "--project", "demo")
+	mustMatch(t, detail, `Docker -\[asociado_con\]-> Kafka`)
 	if strings.Contains(detail, "Redis") {
 		t.Errorf("the entity still shows its invalidated relation:\n%s", detail)
 	}
@@ -174,7 +174,7 @@ func TestARevisedMemoryInvalidatesItsOldRelationsAndKeepsThemAsHistory(t *testin
 
 func TestAFailingEngramLeavesTheGraphUntouched(t *testing.T) {
 	h := newHarness(t)
-	h.export("API depends on Redis.", "2026-11-01 10:00:00")
+	h.export("Built with Docker and Redis.", "2026-11-01 10:00:00")
 	h.mustRun("ingest")
 
 	h.env[envEngramBin] = filepath.Join(t.TempDir(), "missing-engram")
@@ -194,7 +194,7 @@ func TestAFailingEngramLeavesTheGraphUntouched(t *testing.T) {
 
 func TestTheDataDirectoryIsPrivate(t *testing.T) {
 	h := newHarness(t)
-	h.export("API depends on Redis.", "2026-11-01 10:00:00")
+	h.export("Built with Docker and Redis.", "2026-11-01 10:00:00")
 	h.mustRun("ingest")
 
 	info, err := os.Stat(h.env[envDataDir])
@@ -275,7 +275,7 @@ func TestTheDatabaseIsPrivateEvenInAnOpenDirectory(t *testing.T) {
 	if err := os.Mkdir(h.env[envDataDir], 0o755); err != nil {
 		t.Fatal(err)
 	}
-	h.export("API depends on Redis.", "2026-11-01 10:00:00")
+	h.export("Built with Docker and Redis.", "2026-11-01 10:00:00")
 	h.mustRun("ingest")
 
 	entries, err := os.ReadDir(h.env[envDataDir])

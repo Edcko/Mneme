@@ -4,7 +4,7 @@
 // Architecture (layered, composable):
 //
 //	Layer 1: Gazetteer  - lookup of known tools, languages, frameworks
-//	Layer 2: Regex      - file paths, decisions, bug references, patterns
+//	Layer 2: Regex      - file paths, project URLs, suffix concepts
 //
 // An LLM-backed extractor is a separate adapter implementing the same
 // extract.Extractor interface.
@@ -20,9 +20,9 @@ import (
 )
 
 // Version identifies this extractor's behavior. It must be bumped whenever the
-// gazetteer, the patterns, the relation rules or the filters change, because
+// gazetteer, the patterns, the co-occurrence rule or the filters change, because
 // ingestion re-derives every memory when the version changes.
-const Version = "rules-1"
+const Version = "rules-2"
 
 var _ extract.Extractor = (*Extractor)(nil)
 
@@ -31,10 +31,8 @@ var _ extract.Extractor = (*Extractor)(nil)
 // Extractor is the default zero-dependency extractor.
 // It combines a gazetteer lookup with compiled regex patterns.
 type Extractor struct {
-	gazetteers   map[graph.EntityType]map[string]bool
-	knownTermSet map[string]bool // lowercase set of all gazetteer terms for person filtering
-	patterns     []entityPattern
-	relRules     []relationRule
+	gazetteers map[graph.EntityType]map[string]bool
+	patterns   []entityPattern
 }
 
 type entityPattern struct {
@@ -43,80 +41,31 @@ type entityPattern struct {
 	group      int // capture group index that contains the entity name
 }
 
-type relationRule struct {
-	re        *regexp.Regexp
-	relation  string
-	sourceGrp int
-	targetGrp int
-}
-
 // New returns a ready-to-use Extractor seeded with common
 // developer tools, languages, and regex patterns.
 func New() *Extractor {
 	r := &Extractor{
 		gazetteers: buildGazetteers(),
 		patterns:   buildPatterns(),
-		relRules:   buildRelationRules(),
 	}
-	r.knownTermSet = r.buildKnownTermSet()
 	return r
-}
-
-// buildKnownTermSet creates a lowercase lookup of all gazetteer terms,
-// used to filter false-positive person detections.
-func (r *Extractor) buildKnownTermSet() map[string]bool {
-	set := make(map[string]bool)
-	for _, gazette := range r.gazetteers {
-		for term := range gazette {
-			// Add the full term (handles multi-word entries like "clean architecture")
-			set[strings.ToLower(term)] = true
-			// Also add individual words (catches "Docker" in "Docker Containers")
-			for _, word := range strings.Fields(term) {
-				set[strings.ToLower(word)] = true
-			}
-		}
-	}
-	return set
-}
-
-// isKnownTerm checks if any word in name matches a known gazetteer term.
-// Used to prevent tech terms from being classified as person names.
-func (r *Extractor) isKnownTerm(name string) bool {
-	for _, word := range strings.Fields(name) {
-		if r.knownTermSet[strings.ToLower(word)] {
-			return true
-		}
-	}
-	return false
 }
 
 // Version returns the extraction behavior identifier (see the Version constant).
 func (r *Extractor) Version() string { return Version }
 
-// Extract runs both gazetteer lookup and regex patterns on text.
+// Extract runs the gazetteer lookup and the regex patterns on text, then links
+// the tools and languages that appear together.
 func (r *Extractor) Extract(text string) extract.Result {
 	entities := r.extractEntities(text)
-	relations := r.extractRelations(text, entities)
+	relations := r.extractRelations(entities)
 	// Concepts captured by patterns are noise-checked where they are produced.
-	// Gazetteer terms are curated, so they are kept as they are.
+	// Gazetteer terms are curated, so they are kept as they are, and relations
+	// only ever join gazetteer terms.
 	return extract.Result{
 		Entities:  dedupEntities(entities),
-		Relations: dropNoiseRelations(dedupRelations(relations)),
+		Relations: dedupRelations(relations),
 	}
-}
-
-// dropNoiseRelations removes relations that have a noise endpoint. The
-// contract says implementations return only facts they consider valid, so the
-// caller does not repeat this check.
-func dropNoiseRelations(relations []extract.Relation) []extract.Relation {
-	kept := relations[:0]
-	for _, r := range relations {
-		if isNoiseConcept(r.Source) || isNoiseConcept(r.Target) {
-			continue
-		}
-		kept = append(kept, r)
-	}
-	return kept
 }
 
 // conceptStopWords prevents common English words from being extracted as
@@ -267,7 +216,7 @@ func isNoiseConcept(name string) bool {
 
 // isNoiseConceptStrict adds a short-token guard on top of isNoiseConcept.
 // Used only inside regex concept extraction — single-char or two-char
-// tokens from backticks or definition patterns are almost never useful
+// tokens from the suffix pattern are almost never useful
 // concepts (exceptions like "Go" are handled by the gazetteer layer).
 func isNoiseConceptStrict(name string) bool {
 	if isNoiseConcept(name) {
@@ -321,11 +270,6 @@ func (r *Extractor) extractEntities(text string) []extract.Entity {
 					continue
 				}
 
-				// Filter: person names that overlap with known tech terms.
-				if p.entityType == graph.TypePerson && r.isKnownTerm(name) {
-					continue
-				}
-
 				// Filter: noise concepts (stopwords, punctuation, short tokens).
 				if p.entityType == graph.TypeConcept {
 					if isNoiseConceptStrict(name) {
@@ -345,50 +289,36 @@ func (r *Extractor) extractEntities(text string) []extract.Entity {
 	return results
 }
 
-func (r *Extractor) extractRelations(text string, entities []extract.Entity) []extract.Relation {
+// extractRelations links the tools and languages that appear together. A pair
+// is one undirected association, so it is emitted once, whichever end comes
+// first. At least one end must be a tool; two languages are not linked.
+func (r *Extractor) extractRelations(entities []extract.Entity) []extract.Relation {
 	var results []extract.Relation
-
-	for _, rule := range r.relRules {
-		matches := rule.re.FindAllStringSubmatch(text, -1)
-		for _, m := range matches {
-			if rule.sourceGrp < len(m) && rule.targetGrp < len(m) {
-				src := strings.TrimRight(strings.TrimSpace(m[rule.sourceGrp]), ".")
-				tgt := strings.TrimRight(strings.TrimSpace(m[rule.targetGrp]), ".")
-				if src != "" && tgt != "" && src != tgt {
-					results = append(results, extract.Relation{
-						Source:     src,
-						Predicate:  rule.relation,
-						Target:     tgt,
-						Confidence: 0.75,
-					})
-				}
-			}
-		}
-	}
-
-	// Infer implicit "usa" relations when entities co-occur in the same text.
-	// Heuristic: languages "use" tools, tools "use" other tools.
-	// Only creates relations between already-extracted entities — no noise.
 	for i, e1 := range entities {
-		if e1.Type != graph.TypeLanguage && e1.Type != graph.TypeTool {
+		if !isCoOccurring(e1.Type) {
 			continue
 		}
-		for j, e2 := range entities {
-			if i == j {
+		for _, e2 := range entities[i+1:] {
+			if !isCoOccurring(e2.Type) {
 				continue
 			}
-			if e2.Type == graph.TypeTool {
-				results = append(results, extract.Relation{
-					Source:     e1.Name,
-					Predicate:  "usa",
-					Target:     e2.Name,
-					Confidence: 0.45,
-				})
+			if e1.Type != graph.TypeTool && e2.Type != graph.TypeTool {
+				continue
 			}
+			results = append(results, extract.Relation{
+				Source:     e1.Name,
+				Predicate:  graph.Associated,
+				Target:     e2.Name,
+				Confidence: 0.45,
+			})
 		}
 	}
-
 	return results
+}
+
+// isCoOccurring reports whether entities of type t take part in co-occurrence.
+func isCoOccurring(t graph.EntityType) bool {
+	return t == graph.TypeLanguage || t == graph.TypeTool
 }
 
 // ─── Gazetteer ────────────────────────────────────────────────────────────────
@@ -510,56 +440,8 @@ func buildPatterns() []entityPattern {
 			group:      0,
 		},
 
-		// ─── Person patterns ───────────────────────────────────────
-
-		// Person: @username mentions (GitHub/social style). The first
-		// alternative consumes, without capturing, what only looks like one: a
-		// scoped package (@scope/name) or a decorator (@app.route, @retry(3)).
-		// The leading class rejects addresses such as user@host.
-		{
-			re:         regexp.MustCompile(`(?:^|[^\w.@/-])@(?:[\w-]+(?:\.\w|[/(])\S*|([A-Za-z][\w-]*\w))`),
-			entityType: graph.TypePerson,
-			group:      1,
-		},
-		// Person: attribution — "by FirstName LastName", "author: FirstName LastName"
-		{
-			re:         regexp.MustCompile(`\b(?i:by|author\s*:|credit\s*:)\s+([A-Z][a-z]+\s+[A-Z][a-z]+)`),
-			entityType: graph.TypePerson,
-			group:      1,
-		},
-		// Person: communication verbs — "FirstName LastName said/mentioned/..."
-		{
-			re: regexp.MustCompile(
-				`([A-Z][a-z]+\s+[A-Z][a-z]+)\s+(?:said|mentioned|suggested|recommended|pointed\s+out|noted|explained|proposed|asked|reported)`,
-			),
-			entityType: graph.TypePerson,
-			group:      1,
-		},
-		// Person: attribution — "according to FirstName LastName", "per FirstName LastName"
-		{
-			re:         regexp.MustCompile(`\b(?i:according\s+to|per)\s+([A-Z][a-z]+\s+[A-Z][a-z]+)`),
-			entityType: graph.TypePerson,
-			group:      1,
-		},
-
 		// ─── Concept patterns ──────────────────────────────────────
 
-		// Concept: backtick-enclosed terms — `event sourcing`, `CQRS`
-		// Only letters and spaces to avoid code/file references.
-		{
-			re:         regexp.MustCompile("`([a-zA-Z][a-zA-Z ]+[a-zA-Z])`"),
-			entityType: graph.TypeConcept,
-			group:      1,
-		},
-		// Concept: definition — "X is a/an/the ..."
-		// Uses inline (?i:...) for keyword matching only, keeping [A-Z] case-sensitive.
-		{
-			re: regexp.MustCompile(
-				`\b([A-Z][a-zA-Z]+(?:\s+[a-z]+){0,2}?)\s+(?i:is)\s+(?i:a|an|the)\s+`,
-			),
-			entityType: graph.TypeConcept,
-			group:      1,
-		},
 		// Concept: suffix — "the X pattern/principle/algorithm/..."
 		// Single-word capture for precision; multi-word concepts are in gazetteer.
 		// Uses inline (?i:...) for keyword matching, keeping [A-Z] case-sensitive.
@@ -569,67 +451,6 @@ func buildPatterns() []entityPattern {
 			),
 			entityType: graph.TypeConcept,
 			group:      1,
-		},
-	}
-}
-
-// ─── Relation Rules ───────────────────────────────────────────────────────────
-
-func buildRelationRules() []relationRule {
-	return []relationRule{
-		// "Decided to use X instead of Y"  → X usa_en_lugar_de Y
-		{
-			re: regexp.MustCompile(
-				`(?i)(?:decided|chose|switched|migrated|replaced)\s+(?:to\s+(?:use\s+)?)?([A-Za-z0-9_.+-]+)\s+(?:instead\s+of|over|rather\s+than|with)\s+([A-Za-z0-9_.+-]+)`,
-			),
-			relation:  "reemplaza_a",
-			sourceGrp: 1,
-			targetGrp: 2,
-		},
-		// "X depends on Y" / "X uses Y"
-		{
-			re: regexp.MustCompile(
-				`(?i)([A-Za-z0-9_.+-]+)\s+(?:depends\s+on|uses|requires|imports)\s+([A-Za-z0-9_.+-]+)`,
-			),
-			relation:  "depende_de",
-			sourceGrp: 1,
-			targetGrp: 2,
-		},
-		// "Fixed X in Y" → X arreglado_en Y
-		{
-			re: regexp.MustCompile(
-				`(?i)(?:fixed?|resolved?|patched?)\s+([^\s]+(?:\s+\w+){0,3}?)\s+(?:in|inside|within)\s+([a-zA-Z0-9_/.-]+\.\w+)`,
-			),
-			relation:  "arreglado_en",
-			sourceGrp: 1,
-			targetGrp: 2,
-		},
-		// "X extends/implements Y"
-		{
-			re: regexp.MustCompile(
-				`(?i)([A-Za-z0-9_]+)\s+(?:extends|implements|inherits\s+from|embeds)\s+([A-Za-z0-9_]+)`,
-			),
-			relation:  "extiende",
-			sourceGrp: 1,
-			targetGrp: 2,
-		},
-		// "X is part of Y" → parte_de
-		{
-			re: regexp.MustCompile(
-				`(?i)([A-Za-z0-9_.+-]+)\s+is\s+part\s+of\s+([A-Za-z0-9_.+-]+)`,
-			),
-			relation:  "parte_de",
-			sourceGrp: 1,
-			targetGrp: 2,
-		},
-		// "X is a type/kind of Y" → es_un
-		{
-			re: regexp.MustCompile(
-				`(?i)([A-Za-z0-9_.+-]+)\s+is\s+(?:a\s+)?(?:type|kind)\s+of\s+([A-Za-z0-9_.+-]+)`,
-			),
-			relation:  "es_un",
-			sourceGrp: 1,
-			targetGrp: 2,
 		},
 	}
 }

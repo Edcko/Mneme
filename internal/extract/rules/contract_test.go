@@ -39,36 +39,6 @@ func TestVersion_NonEmptyAndStable(t *testing.T) {
 	}
 }
 
-func TestExtract_NoRelationHasNoiseEndpoint(t *testing.T) {
-	tests := []struct {
-		name string
-		text string
-	}{
-		{"digits", "5 depends on 7"},
-		{"placeholders", "Decided to use X instead of Y"},
-		{"stopword source", "the depends on Redis"},
-		{"cli flag target", "Auth depends on --verbose"},
-		{"mixed with valid relation", "API depends on Redis. 5 depends on 7."},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := New().Extract(tt.text)
-			for _, r := range got.Relations {
-				if isNoiseConcept(r.Source) || isNoiseConcept(r.Target) {
-					t.Errorf("relation with noise endpoint returned: %+v", r)
-				}
-			}
-		})
-	}
-
-	t.Run("valid relation survives", func(t *testing.T) {
-		got := New().Extract("API depends on Redis. 5 depends on 7.")
-		if !hasRelation(got.Relations, "depende_de", "API", "Redis") {
-			t.Errorf("depende_de(API, Redis) missing: %+v", got.Relations)
-		}
-	})
-}
-
 func TestExtract_NoNoiseConceptEntitiesFromPatterns(t *testing.T) {
 	ex := New()
 	texts := []string{
@@ -135,28 +105,8 @@ func TestExtractor_SatisfiesContract(t *testing.T) {
 	}
 }
 
-func TestExtract_DropsRelationsBetweenCodeIdentifiers(t *testing.T) {
-	tests := []struct {
-		name string
-		text string
-	}{
-		{"camelCase pair", "UserService extends BaseService"},
-		{"stopword target", "Auth is part of the main service"},
-		{"language names are camelCase", "Decided to use TypeScript instead of JavaScript"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			for _, r := range New().Extract(tt.text).Relations {
-				if r.Predicate != "usa" { // co-occurrence relations are unrelated here
-					t.Errorf("unexpected relation: %+v", r)
-				}
-			}
-		})
-	}
-}
-
-// The three tests below pin defects found by running the ported rules on a
-// large real corpus.
+// The test below pins a defect found by running the ported rules on a large
+// real corpus.
 
 func TestExtract_FileExtensionEndsAtAWordBoundary(t *testing.T) {
 	got := New().Extract("Edit squid.conf, open index.html and style.css, see example.com/docs, then run cmd/app/main.go.")
@@ -171,60 +121,155 @@ func TestExtract_FileExtensionEndsAtAWordBoundary(t *testing.T) {
 	}
 }
 
-func TestExtract_MentionIsNotPartOfAnAddress(t *testing.T) {
+func TestVersion_IsRulesTwo(t *testing.T) {
+	if Version != "rules-2" {
+		t.Errorf("Version = %q, want %q", Version, "rules-2")
+	}
+	if got := New().Version(); got != "rules-2" {
+		t.Errorf("Version() = %q, want %q", got, "rules-2")
+	}
+}
+
+func TestExtract_CoOccurrence(t *testing.T) {
 	tests := []struct {
 		name string
 		text string
-		want []string
+		want int
 	}{
-		{"email address", "Mail it to ana@example.com today", nil},
-		{"user at host", "Connect with ssh deploy@10.0.0.7 first", nil},
-		{"mention after a space", "Thanks @octocat for the review", []string{"octocat"}},
-		{"mention at the start", "@octocat reviewed it", []string{"octocat"}},
-		{"mention in parentheses", "Reviewed (@octocat) yesterday", []string{"octocat"}},
-		{"mention before a full stop", "Ask @octocat. Then merge", []string{"octocat"}},
-		{"scoped package", "Installed @types/node and @acme/sdk", nil},
-		{"decorator", "Add @app.route('/x') and @retry(3) above it", nil},
+		{"two tools", "Deploy with Docker and Kubernetes", 1},
+		{"tools in the other order", "Kubernetes and Docker", 1},
+		{"language and tool", "We use Go with SQLite for persistence", 1},
+		{"two languages", "Port the script from Python to Rust", 0},
+		{"one tool", "Only Redis here", 0},
+		{"concept and tool", "We use microservices with Docker", 0},
+		{"three tools", "Docker, Kubernetes and Terraform", 3},
+		// Curated names are never noise, however much they look like code.
+		{"a camel-case language and a tool", "Written in TypeScript and shipped with Docker", 1},
+		{"a camel-case tool and a tool", "OpenTelemetry next to Docker", 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var people []string
-			for _, e := range New().Extract(tt.text).Entities {
-				if e.Type == graph.TypePerson {
-					people = append(people, e.Name)
-				}
+			got := New().Extract(tt.text).Relations
+			if len(got) != tt.want {
+				t.Fatalf("relations = %+v, want %d", got, tt.want)
 			}
-			if strings.Join(people, ",") != strings.Join(tt.want, ",") {
-				t.Errorf("people = %v, want %v", people, tt.want)
+			for _, r := range got {
+				if r.Predicate != graph.Associated {
+					t.Errorf("predicate = %q, want %q", r.Predicate, graph.Associated)
+				}
+				if r.Confidence != 0.45 {
+					t.Errorf("confidence = %.2f, want 0.45", r.Confidence)
+				}
 			}
 		})
 	}
 }
 
-func TestExtract_AttributedPersonNeedsCapitalizedNames(t *testing.T) {
+func TestExtract_CoOccurrenceIsOneRelationPerUnorderedPair(t *testing.T) {
+	got := New().Extract("Docker next to Kubernetes, then Kubernetes next to Docker again").Relations
+	if len(got) != 1 {
+		t.Fatalf("relations = %+v, want exactly one", got)
+	}
+	pair := map[string]bool{got[0].Source: true, got[0].Target: true}
+	if !pair["Docker"] || !pair["Kubernetes"] || len(pair) != 2 {
+		t.Errorf("relation = %+v, want a pair of Docker and Kubernetes", got[0])
+	}
+}
+
+func TestExtract_NeverEmitsTheOldUsaPredicate(t *testing.T) {
+	ex := New()
+	for _, text := range []string{allGazetteerText(ex), "Go with SQLite", "Docker and Kubernetes"} {
+		for _, r := range ex.Extract(text).Relations {
+			if r.Predicate == "usa" {
+				t.Errorf("old predicate in %+v", r)
+			}
+		}
+	}
+}
+
+// Sentences that the version-one relation rules matched give no relation now.
+func TestExtract_SentencePatternsGiveNoRelation(t *testing.T) {
 	tests := []struct {
 		name string
 		text string
-		want []string
 	}{
-		{"lowercase words after by", "It was approved by the user yesterday", nil},
-		{"lowercase words after per", "Kept as is per the parent request", nil},
-		{"lowercase words after according to", "According to the owner it is fine", nil},
-		{"name after by", "Reviewed by Ada Lovelace", []string{"Ada Lovelace"}},
-		{"name after a capitalized keyword", "Author: Grace Hopper", []string{"Grace Hopper"}},
-		{"name after according to", "According to Alan Turing it halts", []string{"Alan Turing"}},
+		{"replaces", "Decided to use Memcached instead of Varnish"},
+		{"replaced with", "Replaced Lodash with Ramda"},
+		{"switched over", "Switched to Hugo over Jekyll"},
+		{"depends on", "Billing depends on Ledger"},
+		{"uses", "Backend uses Ledger for caching"},
+		{"requires", "Service requires Ledger"},
+		{"imports", "Module imports Ledger"},
+		{"fixed in", "Fixed N+1 query in internal/store/store.go"},
+		{"extends", "Worker extends Base"},
+		{"implements", "Repository implements Shape"},
+		{"is part of", "Auth is part of Platform"},
+		{"is a type of", "Ledger is a type of database"},
+		{"is a kind of", "Ledger is a kind of cache"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var people []string
-			for _, e := range New().Extract(tt.text).Entities {
-				if e.Type == graph.TypePerson {
-					people = append(people, e.Name)
-				}
-			}
-			if strings.Join(people, ",") != strings.Join(tt.want, ",") {
-				t.Errorf("people = %v, want %v", people, tt.want)
+			if got := New().Extract(tt.text).Relations; len(got) != 0 {
+				t.Errorf("relations = %+v, want none", got)
 			}
 		})
+	}
+}
+
+// Text that version one read as people gives no person now.
+func TestExtract_ProducesNoPerson(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+	}{
+		{"mention", "Thanks @octocat for the review"},
+		{"mention at the start", "@octocat reviewed it"},
+		{"by", "Reviewed by Ada Lovelace"},
+		{"author", "Author: Grace Hopper"},
+		{"credit", "credit: Bob Builder"},
+		{"communication verb", "Jane Doe suggested using Redis"},
+		{"according to", "According to Alan Turing it halts"},
+		{"per", "Kept as is per Alice Park"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, e := range New().Extract(tt.text).Entities {
+				if e.Type == graph.TypePerson {
+					t.Errorf("person entity: %+v", e)
+				}
+			}
+		})
+	}
+}
+
+// The backtick and the "X is a ..." patterns are gone: no concept comes from
+// them, not even a term that would have passed every noise filter.
+func TestExtract_BacktickAndDefinitionGiveNoConcept(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+	}{
+		{"backtick word", "Using `ledger` in the pipeline"},
+		{"backtick phrase", "Using `write ahead` for state changes"},
+		{"definition", "Memcached is a distributed caching system"},
+		{"definition with an article", "Ledger is the source of truth"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, e := range New().Extract(tt.text).Entities {
+				if e.Type == graph.TypeConcept {
+					t.Errorf("concept entity: %+v", e)
+				}
+			}
+		})
+	}
+}
+
+func TestExtract_KeepsSuffixConcept(t *testing.T) {
+	got := New().Extract("We follow hexagonal architecture and the Saga pattern")
+	for _, name := range []string{"hexagonal architecture", "Saga"} {
+		if !hasEntity(got.Entities, name, graph.TypeConcept) {
+			t.Errorf("concept %q missing: %v", name, entityNames(got.Entities))
+		}
 	}
 }
