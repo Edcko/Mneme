@@ -54,8 +54,23 @@ type Request struct {
 	// older than MaxAge, or when there was none.
 	Refresh bool
 	// MaxAge is how old the graph may be before Refresh acts. Zero or less
-	// refreshes every time.
+	// refreshes every time. It governs engram alone: the journal is read on
+	// every request that Refresh allows and that can return journal memories.
 	MaxAge time.Duration
+	// Since and Until restrict the answer to the memories whose time is not
+	// before Since and not after Until. A zero time leaves that side open.
+	Since time.Time
+	Until time.Time
+	// Source restricts the answer to the memories of one source,
+	// graph.SourceEngram or graph.SourceJournal; empty means every source.
+	Source string
+}
+
+// Listing reports whether the request can be answered without a question:
+// it names a time window or a source, and the memories in scope are then
+// listed newest first.
+func (r Request) Listing() bool {
+	return !r.Since.IsZero() || !r.Until.IsZero() || r.Source != ""
 }
 
 // Answer is what the graph knows about a question. It is the JSON document
@@ -67,6 +82,11 @@ type Answer struct {
 	Question string `json:"question"`
 	// Project repeats the project of the request.
 	Project string `json:"project,omitempty"`
+	// Since, Until and Source repeat the window and the source of the
+	// request, when it named them.
+	Since  *time.Time `json:"since,omitempty"`
+	Until  *time.Time `json:"until,omitempty"`
+	Source string     `json:"source,omitempty"`
 	// Terms are the words of the question that were searched for: lower case,
 	// without accents, without stop words, in the order of the question.
 	Terms []string `json:"terms"`
@@ -113,8 +133,15 @@ type Memory struct {
 	Type      string    `json:"type,omitempty"`
 	Project   string    `json:"project,omitempty"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// Source is the source the memory came from: graph.SourceEngram or
+	// graph.SourceJournal.
+	Source string `json:"source"`
+	// Private marks a memory whose text must not leave the machine. Its Title
+	// is a safe line; its Excerpt is private text.
+	Private bool `json:"private,omitempty"`
 	// Excerpt is the part of the content that holds the most terms of the
-	// question, on one line.
+	// question, on one line. Without a question it is the beginning of the
+	// content.
 	Excerpt string `json:"excerpt"`
 	// Replaces lists older memories that this one replaced.
 	Replaces []Reference `json:"replaces,omitempty"`

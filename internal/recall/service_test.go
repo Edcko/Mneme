@@ -59,7 +59,7 @@ func TestRecallFullJSON(t *testing.T) {
 	got, _ := json.Marshal(a)
 	want := `{"question":"mcp","terms":["mcp"],` +
 		`"entities":[{"name":"MCP","type":"tool","mentions":213,"projects":["akroa","mneme"],"associated":[{"name":"Go","type":"language","weight":1}]}],` +
-		`"memories":[{"id":"obs-1","ref":4895,"title":"Use MCP","type":"decision","project":"mneme","updated_at":"2026-12-12T08:13:35Z","excerpt":"we use the mcp server",` +
+		`"memories":[{"id":"obs-1","ref":4895,"title":"Use MCP","type":"decision","project":"mneme","updated_at":"2026-12-12T08:13:35Z","source":"engram","excerpt":"we use the mcp server",` +
 		`"replaces":[{"ref":4046,"title":"Old rule"}],` +
 		`"links":[{"kind":"related","ref":4894,"title":"Other","confidence":0.9,"reason":"same topic"}]}],` +
 		`"graph":{"memories":7,"ingested_at":"2026-12-12T10:00:00Z"}}`

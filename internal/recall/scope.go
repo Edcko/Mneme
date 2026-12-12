@@ -58,7 +58,9 @@ func (s *Service) prepare(ctx context.Context, req Request) (scope, []string, er
 		return nil, nil, err
 	}
 	var warnings []string
-	if req.Refresh && s.refresher != nil {
+	// The journal has no engram behind it, so a request for it alone never
+	// wakes engram.
+	if req.Refresh && s.refresher != nil && req.Source != graph.SourceJournal {
 		if warnings, err = s.refresh(ctx, sc, req.MaxAge); err != nil {
 			return nil, nil, err
 		}
@@ -69,6 +71,13 @@ func (s *Service) prepare(ctx context.Context, req Request) (scope, []string, er
 				return nil, nil, err
 			}
 		}
+	}
+	if req.Refresh && s.Journal != nil && strings.TrimSpace(req.Project) == "" && req.Source != graph.SourceEngram {
+		w, err := s.refreshJournal(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		warnings = append(warnings, w...)
 	}
 	if !known {
 		warnings = append(warnings, fmt.Sprintf("no project is named %q, so every project was searched", req.Project))
@@ -102,6 +111,22 @@ func (s *Service) refresh(ctx context.Context, sc scope, maxAge time.Duration) (
 		}
 	}
 	return warnings, nil
+}
+
+// refreshJournal reads the journal. It has no maximum age: reading it is
+// cheap, and an empty journal is a valid state that retires what it held. The
+// warnings inside its report are not repeated; `mneme ingest` shows them.
+func (s *Service) refreshJournal(ctx context.Context) ([]string, error) {
+	_, err := s.Journal.Run(ctx, ingest.Options{AllowEmpty: true})
+	switch {
+	case err == nil:
+		return nil, nil
+	case ctx.Err() != nil:
+		return nil, fmt.Errorf("recall: read journal: %w", err)
+	case errors.Is(err, ingest.ErrPartial):
+		return []string{"the journal was read but some of it could not be stored: " + err.Error()}, nil
+	}
+	return []string{"the journal could not be read, so the answer comes from what was stored: " + err.Error()}, nil
 }
 
 // stale reports whether the last run is missing or older than maxAge.

@@ -19,6 +19,11 @@ type Service struct {
 	store     Store
 	ex        extract.Extractor
 	refresher Refresher
+	// Journal brings the graph in step with the assistant's journal; nil when
+	// there is none. Reading it is cheap, so it has no maximum age: it is run,
+	// with ingest.Options{AllowEmpty: true}, before every answer that Refresh
+	// allows and that can hold journal memories.
+	Journal Refresher
 	// Now dates freshness checks; tests replace it.
 	Now func() time.Time
 }
@@ -30,18 +35,22 @@ func NewService(store Store, ex extract.Extractor, refresher Refresher) *Service
 }
 
 // Recall answers req. It returns ErrNoTerms, before reading anything, when
-// the question has nothing to search for. A refresh that fails becomes a
-// warning in the answer; a cancelled context and a store that fails are
-// errors.
+// the question has nothing to search for and the request is not a listing. A
+// refresh that fails becomes a warning in the answer; a cancelled context and
+// a store that fails are errors.
 func (s *Service) Recall(ctx context.Context, req Request) (Answer, error) {
 	ts := terms(req.Question)
-	if len(ts) == 0 {
+	if len(ts) == 0 && !req.Listing() {
 		return Answer{}, ErrNoTerms
 	}
 	limit := clampLimit(req.Limit)
 	a := Answer{
 		Question: req.Question, Project: req.Project, Terms: ts,
+		Since: utc(optional(req.Since)), Until: utc(optional(req.Until)), Source: req.Source,
 		Entities: []Entity{}, Memories: []Memory{},
+	}
+	if a.Terms == nil {
+		a.Terms = []string{}
 	}
 
 	sc, warnings, err := s.prepare(ctx, req)
@@ -53,9 +62,12 @@ func (s *Service) Recall(ctx context.Context, req Request) (Answer, error) {
 		return Answer{}, err
 	}
 
+	// Entities come from engram's memories, and a listing names none.
+	withEntities := len(ts) > 0 && req.Source != graph.SourceJournal
 	prefixes, words := searchForms(ts)
 	matches, err := s.store.SearchDocuments(ctx, DocumentQuery{
 		Words: words, Prefixes: prefixes, Projects: sc, Limit: limit * searchFactor,
+		Source: req.Source, Since: req.Since, Until: req.Until, Newest: len(ts) == 0,
 	})
 	if err != nil {
 		return Answer{}, fmt.Errorf("recall: search memories: %w", err)
@@ -64,18 +76,24 @@ func (s *Service) Recall(ctx context.Context, req Request) (Answer, error) {
 	if err != nil {
 		return Answer{}, err
 	}
+	// A replacement can lie outside the window or the source that its
+	// matches lay inside, so the request is checked again here.
+	answered = keepInScope(answered, req)
 
-	found, err := s.findEntities(ctx, req.Question, sc)
-	if err != nil {
-		return Answer{}, err
+	var found []graph.Entity
+	var groups []*entityGroup
+	if withEntities {
+		if found, err = s.findEntities(ctx, req.Question, sc); err != nil {
+			return Answer{}, err
+		}
+		groups = groupEntities(found)
 	}
-	groups := groupEntities(found)
 
 	if len(answered) > limit {
 		answered = answered[:limit]
 	}
-	if len(answered) < limit {
-		extra, err := s.fill(ctx, answered, found, limit-len(answered))
+	if withEntities && len(answered) < limit {
+		extra, err := s.fill(ctx, answered, found, limit-len(answered), req)
 		if err != nil {
 			return Answer{}, err
 		}
@@ -90,10 +108,50 @@ func (s *Service) Recall(ctx context.Context, req Request) (Answer, error) {
 	if err != nil {
 		return Answer{}, err
 	}
-	if a.Graph.IngestedAt == nil {
+	if a.Graph.IngestedAt == nil && req.Source != graph.SourceJournal {
 		a.Warnings = append(a.Warnings, "the graph has no finished ingestion run yet, so the answer may be empty or incomplete")
 	}
 	return a, nil
+}
+
+// optional returns &t, or nil for the zero time that leaves a side open.
+func optional(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return &t
+}
+
+// sourceOf is the source of a stored memory: one stored without a source is
+// engram's.
+func sourceOf(d graph.Document) string {
+	if d.Source == "" {
+		return graph.SourceEngram
+	}
+	return d.Source
+}
+
+// inScope reports whether d lies inside the request's window, by its own
+// time, and belongs to the source it asked for.
+func inScope(d graph.Document, req Request) bool {
+	switch {
+	case !req.Since.IsZero() && d.UpdatedAt.Before(req.Since):
+		return false
+	case !req.Until.IsZero() && d.UpdatedAt.After(req.Until):
+		return false
+	}
+	return req.Source == "" || sourceOf(d) == req.Source
+}
+
+// keepInScope drops the answers whose memory is not inScope.
+func keepInScope(list []answered, req Request) []answered {
+	var out []answered
+	for _, a := range list {
+		if inScope(a.doc, req) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // clampLimit applies the limits documented on Request.
@@ -243,8 +301,8 @@ func (s *Service) findEntities(ctx context.Context, question string, sc scope) (
 }
 
 // fill returns up to n of the most recent memories that mention one of the
-// entities, other than the ones already answered.
-func (s *Service) fill(ctx context.Context, have []answered, entities []graph.Entity, n int) ([]answered, error) {
+// entities and are inScope of req, other than the ones already answered.
+func (s *Service) fill(ctx context.Context, have []answered, entities []graph.Entity, n int, req Request) ([]answered, error) {
 	taken := map[string]bool{}
 	for _, a := range have {
 		taken[a.doc.ID] = true
@@ -268,9 +326,6 @@ func (s *Service) fill(ctx context.Context, have []answered, entities []graph.En
 		}
 		return refs[i].ID < refs[j].ID
 	})
-	if len(refs) > n {
-		refs = refs[:n]
-	}
 	ids := make([]string, len(refs))
 	for i, r := range refs {
 		ids[i] = r.ID
@@ -281,9 +336,13 @@ func (s *Service) fill(ctx context.Context, have []answered, entities []graph.En
 	}
 	var out []answered
 	for _, id := range ids {
-		if d, ok := docs[id]; ok {
+		if d, ok := docs[id]; ok && inScope(d, req) {
 			out = append(out, answered{doc: d})
 		}
+	}
+	// The cut comes last: what the request rules out must not take a place.
+	if len(out) > n {
+		out = out[:n]
 	}
 	return out, nil
 }
@@ -333,9 +392,10 @@ func (s *Service) memories(ctx context.Context, list []answered, prefixes, words
 		out = append(out, Memory{
 			ID: d.ID, Ref: d.Ref, Title: d.Title, Type: d.Type, Project: d.Project,
 			UpdatedAt: d.UpdatedAt.UTC().Truncate(time.Second),
-			Excerpt:   excerpt(d.Content, prefixes, words),
-			Replaces:  replacesOf(a, replaced),
-			Links:     linksOfMemory(d.ID, links, titles),
+			Source:    sourceOf(d), Private: d.Private,
+			Excerpt:  excerpt(d.Content, prefixes, words),
+			Replaces: replacesOf(a, replaced),
+			Links:    linksOfMemory(d.ID, links, titles),
 		})
 	}
 	return out, nil
