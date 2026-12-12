@@ -101,6 +101,10 @@ const (
 	SourceJournal = "journal"
 )
 
+// TypeNote is the type of a note: what the owner asked the assistant to keep
+// in mind about a topic. Every other type belongs to its source.
+const TypeNote = "note"
+
 // Document is a stored memory with its text.
 type Document struct {
 	MemoryRef

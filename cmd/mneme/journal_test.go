@@ -253,6 +253,63 @@ func TestANoteIsReplacedByTheNextOneOfItsTopicAndCanBeForgotten(t *testing.T) {
 	}
 }
 
+// exportBrowserNotes sets what the fake engram exports: n work memories of
+// project "demo" whose title and text hold navegador, usuario and browser
+// several times.
+func (h *harness) exportBrowserNotes(n int) {
+	h.t.Helper()
+	var observations []string
+	for i := 1; i <= n; i++ {
+		observations = append(observations, fmt.Sprintf(
+			`{"id": %d, "sync_id": "obs-%d", "session_id": "s1", "type": "bugfix", `+
+				`"title": "Navegador del usuario: browser cache %d", `+
+				`"content": "El navegador del usuario (browser) sirvió un bundle viejo. Browser cache del navegador del usuario.", `+
+				`"scope": "project", "revision_count": 1, "created_at": "2026-11-01 10:00:00", "updated_at": "2026-11-01 10:00:00"}`,
+			i, i, i))
+	}
+	doc := fmt.Sprintf(`{"version": "0.2.0", "exported_at": "2026-12-12 10:00:00", `+
+		`"sessions": [{"id": "s1", "project": "demo"}], "observations": [%s], "prompts": null}`,
+		strings.Join(observations, ",\n"))
+	if err := os.WriteFile(h.fixture, []byte(doc), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// The case found live. The note that answers the question is short, so the
+// work memories that hold its words many times, and the turns in which the
+// question was asked before, came before it and it fell out of the answer.
+func TestANoteTheQuestionNamesIsAnsweredFirst(t *testing.T) {
+	h := newHarness(t)
+	h.exportBrowserNotes(4)
+	root := h.journal()
+	var asked []string
+	for i := 1; i <= 3; i++ {
+		at := fmt.Sprintf("2026-12-12T11:%02d:00-06:00", 30+i)
+		asked = append(asked,
+			fmt.Sprintf(`{"v":1,"id":"q%d-1","at":%q,"kind":"heard","turn":"q%d","text":"¿cuál es mi navegador?"}`, i, at, i),
+			fmt.Sprintf(`{"v":1,"id":"q%d-2","at":%q,"kind":"reply","turn":"q%d","text":"No lo tengo anotado."}`, i, at, i))
+	}
+	appendLines(t, filepath.Join(root, dayFile), asked...)
+	notes := filepath.Join(root, "notes.jsonl")
+	appendLines(t, notes, `{"v":1,"id":"n1","at":"2026-12-12T11:00:00-06:00","kind":"remember","topic":"navegador","text":"El navegador del usuario es Zen."}`)
+	question := []string{"¿cuál", "es", "el", "navegador", "del", "usuario?", "browser"}
+
+	for _, scope := range [][]string{nil, {"--source", "journal"}} {
+		a := h.recall(append(append([]string{"--limit", "2"}, scope...), question...)...)
+		if len(a.Memories) != 2 || a.Memories[0].ID != "journal:note:n1" {
+			t.Errorf("recall %v = %v, want the note first of two", scope, memoryIDs(a))
+		}
+	}
+
+	// A forgotten note leads nothing.
+	appendLines(t, notes, `{"v":1,"id":"n2","at":"2026-12-12T12:00:00-06:00","kind":"forget","topic":"navegador"}`)
+	for _, m := range h.recall(append([]string{"--limit", "20"}, question...)...).Memories {
+		if m.Type == graph.TypeNote {
+			t.Errorf("after the forget the answer still holds the note %+v", m)
+		}
+	}
+}
+
 func TestAPrivateTurnIsAnsweredWithItsSafeLineAsTitle(t *testing.T) {
 	h := newHarness(t)
 	root := h.journal()

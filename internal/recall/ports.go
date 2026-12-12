@@ -15,8 +15,9 @@ import (
 // content. Matching ignores case and accents. A memory matches when it holds
 // at least one of Words or a word that begins with one of Prefixes.
 //
-// Projects, Source, Since and Until narrow the memories that can match. With
-// Newest the words are not looked at: the query lists what those four leave.
+// Projects, Source, Type, Since and Until narrow the memories that can match.
+// With Newest the words are not looked at: the query lists what those five
+// leave.
 type DocumentQuery struct {
 	// Words are matched as whole words.
 	Words []string
@@ -29,6 +30,9 @@ type DocumentQuery struct {
 	// Source restricts to the memories of one source, such as
 	// graph.SourceJournal; empty means every source.
 	Source string
+	// Type restricts to the memories of one type, such as graph.TypeNote;
+	// empty means every type.
+	Type string
 	// Since and Until restrict to the memories whose UpdatedAt is not before
 	// Since and not after Until. A zero time leaves that side open.
 	Since time.Time

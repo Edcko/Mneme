@@ -14,6 +14,15 @@ import (
 // superseded matches collapse into their replacements.
 const searchFactor = 3
 
+// noteCandidates is how many matching notes are read to find the ones a
+// question names. An owner keeps few notes; this bounds the read.
+const noteCandidates = 100
+
+// noteShare is how many notes may lead an answer of limit memories: half of
+// it, rounded up, so that a question that names many notes leaves room for
+// what else matches.
+func noteShare(limit int) int { return (limit + 1) / 2 }
+
 // Service answers questions from a store.
 type Service struct {
 	store     Store
@@ -79,6 +88,18 @@ func (s *Service) Recall(ctx context.Context, req Request) (Answer, error) {
 	// A replacement can lie outside the window or the source that its
 	// matches lay inside, so the request is checked again here.
 	answered = keepInScope(answered, req)
+
+	// The journal holds the notes, and its memories belong to no project.
+	if len(ts) > 0 && len(sc) == 0 && req.Source != graph.SourceEngram {
+		notes, err := s.namedNotes(ctx, DocumentQuery{
+			Words: words, Prefixes: prefixes, Limit: noteCandidates,
+			Source: graph.SourceJournal, Type: graph.TypeNote, Since: req.Since, Until: req.Until,
+		}, req, noteShare(limit))
+		if err != nil {
+			return Answer{}, err
+		}
+		answered = leadWith(notes, answered)
+	}
 
 	var found []graph.Entity
 	var groups []*entityGroup
@@ -148,6 +169,60 @@ func keepInScope(list []answered, req Request) []answered {
 	var out []answered
 	for _, a := range list {
 		if inScope(a.doc, req) {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// namedNotes returns the current notes whose topic the question names, best
+// match first and at most n. A note is a few words, so in the order of the
+// whole search it falls behind longer memories that hold the same words, and
+// it is what the owner asked to be told: it leads the answer instead.
+func (s *Service) namedNotes(ctx context.Context, q DocumentQuery, req Request, n int) ([]answered, error) {
+	matches, err := s.store.SearchDocuments(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("recall: search notes: %w", err)
+	}
+	var named []graph.Document
+	for _, m := range matches {
+		if m.Type == graph.TypeNote && sourceOf(m) == graph.SourceJournal && names(graph.NoteTopic(m), q.Prefixes, q.Words) {
+			named = append(named, m)
+		}
+	}
+	notes, err := s.resolve(ctx, named)
+	if err != nil {
+		return nil, err
+	}
+	notes = keepInScope(notes, req)
+	if len(notes) > n {
+		notes = notes[:n]
+	}
+	return notes, nil
+}
+
+// names reports whether a word of topic matches one of the search forms.
+func names(topic string, prefixes, words []string) bool {
+	for _, w := range tokens(topic) {
+		if len(matchedForms(fold(w), prefixes, words)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// leadWith puts first at the head of rest, each memory once.
+func leadWith(first, rest []answered) []answered {
+	if len(first) == 0 {
+		return rest
+	}
+	held := map[string]bool{}
+	for _, a := range first {
+		held[a.doc.ID] = true
+	}
+	out := append([]answered{}, first...)
+	for _, a := range rest {
+		if !held[a.doc.ID] {
 			out = append(out, a)
 		}
 	}

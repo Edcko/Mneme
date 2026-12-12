@@ -813,13 +813,14 @@ func matchTerm(text string) (string, bool) {
 	return `"` + strings.ReplaceAll(text, `"`, `""`) + `"`, true
 }
 
-// scopeFilter narrows documents by project, source and time window. Its
-// parameters are ?1 to ?5, bound by scopeArgs. Times compare as text, which is
+// scopeFilter narrows documents by project, source, time window and type. Its
+// parameters are ?1 to ?6, bound by scopeArgs. Times compare as text, which is
 // exact because fmtTime is fixed-width UTC; a zero time leaves its side open.
 const scopeFilter = `(?1 = 0 OR (m.project <> '' AND m.project IN (SELECT value FROM json_each(?2))))
 	AND (?3 = '' OR m.source = ?3)
 	AND (?4 = '' OR m.updated_at >= ?4)
-	AND (?5 = '' OR m.updated_at <= ?5)`
+	AND (?5 = '' OR m.updated_at <= ?5)
+	AND (?6 = '' OR m.type = ?6)`
 
 func scopeArgs(q recall.DocumentQuery) []any {
 	projects := q.Projects
@@ -833,7 +834,7 @@ func scopeArgs(q recall.DocumentQuery) []any {
 	if !q.Until.IsZero() {
 		until = fmtTime(q.Until)
 	}
-	return []any{len(projects), jsonStrings(projects), q.Source, since, until}
+	return []any{len(projects), jsonStrings(projects), q.Source, since, until, q.Type}
 }
 
 // SearchDocuments implements recall.Store.
@@ -847,7 +848,7 @@ func (s *Store) SearchDocuments(ctx context.Context, q recall.DocumentQuery) ([]
 			SELECT `+documentCols+` FROM memories m
 			WHERE `+scopeFilter+`
 			ORDER BY m.updated_at DESC, m.id
-			LIMIT ?6`, append(scopeArgs(q), limit)...)
+			LIMIT ?7`, append(scopeArgs(q), limit)...)
 		if err != nil {
 			return nil, err
 		}
@@ -870,9 +871,9 @@ func (s *Store) SearchDocuments(ctx context.Context, q recall.DocumentQuery) ([]
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT `+documentCols+`
 		FROM memories_fts f JOIN memories m ON m.seq = f.rowid
-		WHERE memories_fts MATCH ?6 AND `+scopeFilter+`
+		WHERE memories_fts MATCH ?7 AND `+scopeFilter+`
 		ORDER BY bm25(memories_fts, 10.0, 1.0), m.updated_at DESC, m.id
-		LIMIT ?7`, append(scopeArgs(q), strings.Join(terms, " OR "), limit)...)
+		LIMIT ?8`, append(scopeArgs(q), strings.Join(terms, " OR "), limit)...)
 	if err != nil {
 		return nil, err
 	}

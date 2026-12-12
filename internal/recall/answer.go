@@ -93,7 +93,9 @@ type Answer struct {
 	// Entities are the entities of the graph that the question names, most
 	// mentioned first.
 	Entities []Entity `json:"entities"`
-	// Memories are the memories that answer the question, best first.
+	// Memories are the memories that answer the question: first the notes
+	// whose topic the question names, at most half of the answer rounded up,
+	// then every other match; best match first in each part.
 	Memories []Memory `json:"memories"`
 	Graph    Graph    `json:"graph"`
 	// Warnings say what could not be done, such as a refresh that failed.

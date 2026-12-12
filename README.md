@@ -78,10 +78,12 @@ memories:
 `recall` searches the title and text of your memories for the words of the
 question, without regard to case and accents, and answers with:
 
-- **Memories**, best match first. A memory that a later one superseded never
-  answers: the current one does, and lists what it `replaces`. Each memory
-  carries an excerpt around the matching words and the links a judge settled
-  in engram (`related`, `compatible`, `scoped`, `conflicts_with`).
+- **Memories**, best match first; a note whose topic the question names comes
+  before them ([notes answer first](#the-assistants-journal)). A memory that a
+  later one superseded never answers: the current one does, and lists what it
+  `replaces`. Each memory carries an excerpt around the matching words and the
+  links a judge settled in engram (`related`, `compatible`, `scoped`,
+  `conflicts_with`).
 - **Entities** the question names, with how many memories mention each and what
   appears next to it most often.
 
@@ -167,6 +169,18 @@ What becomes a memory:
 
 A journal memory has no project, no number and no entities: it is found by its
 words and by its time. In the text output it prints without a number.
+
+**Notes answer first.** When a word of the question matches a word of a note's
+topic, that note leads the answer, ahead of every other match. A note is a few
+words, so memories that repeat the same words would otherwise push it out of
+the answer. At most half of the answer, rounded up, is led this way (3 of the
+default 5), best match first; the rest keeps its order. A note whose text holds
+the words while its topic does not stays where its match puts it. No note leads
+a listing by time, nor an answer narrowed to a project or to `--source engram`,
+which hold no journal memory.
+
+A turn is written as it happens, so the turn that asks a question is already
+in the journal when the question is answered and can be part of its own answer.
 
 **Private memories.** A turn is private when part of it never went through a
 cloud model: speech sent straight to a coding session, a permission decided by

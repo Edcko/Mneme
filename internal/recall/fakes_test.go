@@ -16,7 +16,8 @@ var t0 = time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
 
 // fakeStore is an in-memory Store that records what it was asked.
 type fakeStore struct {
-	search    []graph.Document // returned for every search, in order
+	search    []graph.Document // returned for every search of every type, in order
+	notes     []graph.Document // returned for every search narrowed to one type, in order
 	docs      map[string]graph.Document
 	links     []graph.Link
 	byKey     map[string][]graph.Entity
@@ -62,6 +63,9 @@ func (f *fakeStore) addEntity(key string, e graph.Entity) {
 func (f *fakeStore) SearchDocuments(_ context.Context, q DocumentQuery) ([]graph.Document, error) {
 	f.calls++
 	f.queries = append(f.queries, q)
+	if q.Type != "" {
+		return f.notes, nil
+	}
 	return f.search, nil
 }
 

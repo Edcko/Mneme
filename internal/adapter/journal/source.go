@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Edcko/Mneme/internal/graph"
 	"github.com/Edcko/Mneme/internal/ingest"
 )
 
@@ -465,7 +466,7 @@ func noteMemories(events []event) []ingest.Memory {
 		case "remember":
 			m := ingest.Memory{
 				ID:        "journal:note:" + ev.id,
-				Type:      "note",
+				Type:      graph.TypeNote,
 				Title:     cut(oneLine(strings.TrimSpace(ev.topic))),
 				Content:   ev.text,
 				UpdatedAt: ev.at,
@@ -474,7 +475,7 @@ func noteMemories(events []event) []ingest.Memory {
 			if ev.private {
 				// The safe line takes the title's place, so the topic opens the
 				// text: a private note is still found by its topic.
-				m.Content = m.Title + ": " + ev.text
+				m.Content = graph.PrivateNoteContent(m.Title, ev.text)
 				m.Title = cut(oneLine(ev.summary))
 				if ev.summary == "" {
 					m.Title = privateNoteTitle

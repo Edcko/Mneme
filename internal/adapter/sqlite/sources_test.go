@@ -214,6 +214,29 @@ func TestSearchBySource(t *testing.T) {
 	}
 }
 
+func TestSearchByType(t *testing.T) {
+	s, _ := open(t)
+	journal := s.ForSource(graph.SourceJournal)
+	applyAs(t, journal, journalNote("j1", "sardine", "a turn", at(1), false), "f")
+	n := journalNote("n1", "sardine", "a note", at(2), false)
+	n.Type = graph.TypeNote
+	applyAs(t, journal, n, "f")
+	applyAs(t, s, note("e1", 1, "p", "decision", "sardine", "a memory of engram", 3), "f")
+
+	if got := search(t, s, recall.DocumentQuery{Words: []string{"sardine"}, Type: graph.TypeNote}); docIDs(got) != "n1" {
+		t.Errorf("notes by word = %s, want n1", docIDs(got))
+	}
+	if got := search(t, s, recall.DocumentQuery{Newest: true, Type: graph.TypeNote}); docIDs(got) != "n1" {
+		t.Errorf("newest notes = %s, want n1", docIDs(got))
+	}
+	if got := search(t, s, recall.DocumentQuery{Words: []string{"sardine"}}); len(got) != 3 {
+		t.Errorf("every type = %s, want the three", docIDs(got))
+	}
+	if got := search(t, s, recall.DocumentQuery{Newest: true}); len(got) != 3 {
+		t.Errorf("newest of every type = %s, want the three", docIDs(got))
+	}
+}
+
 func TestSearchByWindowIsInclusiveOnBothEdges(t *testing.T) {
 	s := seedWindow(t)
 	words := []string{"sardine"}
