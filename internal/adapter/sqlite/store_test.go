@@ -522,3 +522,36 @@ func TestOpenAndContext(t *testing.T) {
 		t.Fatal("Apply must honor ctx")
 	}
 }
+
+// Several programs can start on a new database at the same moment, for example
+// two agent sessions that each launch the MCP server. All of them must open
+// it: creating the schema waits for the others instead of failing.
+func TestOpeningANewDatabaseFromSeveralHandlesAtOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new.db")
+	const handles = 16
+
+	var wg sync.WaitGroup
+	errs := make(chan error, handles)
+	start := make(chan struct{})
+	for i := 0; i < handles; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			s, err := Open(path)
+			if err != nil {
+				errs <- err
+				return
+			}
+			errs <- s.Close()
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Errorf("open: %v", err)
+		}
+	}
+}

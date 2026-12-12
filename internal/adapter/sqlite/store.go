@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite" // registers the "sqlite" driver
+	driver "modernc.org/sqlite" // also registers the "sqlite" driver
 
 	"github.com/Edcko/Mneme/internal/graph"
 	"github.com/Edcko/Mneme/internal/ingest"
@@ -57,11 +57,57 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: open %s: %w", path, err)
 	}
-	if _, err := db.Exec(schema); err != nil {
+	if err := initialize(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("sqlite: apply schema: %w", err)
+		return nil, fmt.Errorf("sqlite: prepare %s: %w", path, err)
 	}
 	return &Store{db: db}, nil
+}
+
+// openPatience is how long Open keeps trying while another program holds the
+// database: what the busy timeout gives every later statement.
+const openPatience = 5 * time.Second
+
+// sqliteBusy is SQLite's primary result code for "the database is locked".
+const sqliteBusy = 5
+
+// initialize connects, which switches a new database to WAL, and creates what
+// is missing.
+//
+// The busy timeout does not cover the first switch to WAL: when several
+// programs open a new database at the same moment, SQLite refuses the losers
+// at once instead of making them wait. Retrying while the database is busy
+// makes opening as patient as everything that follows.
+func initialize(db *sql.DB) error {
+	deadline := time.Now().Add(openPatience)
+	for wait := 5 * time.Millisecond; ; wait = min(2*wait, 100*time.Millisecond) {
+		err := applySchema(db)
+		if err == nil || !isBusy(err) || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(wait)
+	}
+}
+
+func isBusy(err error) bool {
+	var failure *driver.Error
+	return errors.As(err, &failure) && failure.Code()&0xff == sqliteBusy
+}
+
+// applySchema creates what is missing. It runs in one transaction, which takes
+// the write lock at BEGIN: programs that open a new database at the same time
+// wait for each other. Outside a transaction each statement would start as a
+// reader and fail at once when it had to upgrade its lock.
+func applySchema(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(schema); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 // Close releases the database.
