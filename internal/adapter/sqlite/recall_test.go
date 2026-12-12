@@ -352,6 +352,77 @@ func TestSetLinks(t *testing.T) {
 	if n := set("p", moved); n != 0 {
 		t.Fatalf("again = %d", n)
 	}
+
+	// A link of no project, whose memories live in two, is in no project's
+	// scope: only setting the links of every project replaces it.
+	nobodys := link("n", "", 0.5)
+	set("", moved, nobodys)
+	if n := set("p", moved); n != 0 || count("") != 2 {
+		t.Fatalf("a project's links replaced the link of no project: n=%d total=%d", n, count(""))
+	}
+	if n := set("q"); n != 0 || count("") != 2 {
+		t.Fatalf("an empty project's links replaced the link of no project: n=%d total=%d", n, count(""))
+	}
+	if n := set("", moved); n != 1 || count("") != 1 || count("p") != 1 {
+		t.Fatalf("setting every link kept the link of no project: n=%d total=%d", n, count(""))
+	}
+}
+
+// OutsideReplacements answers a run of one project with what a run over every
+// project settled between that project and the others.
+func TestOutsideReplacements(t *testing.T) {
+	s, _ := open(t)
+	current := func(id string, ref int64, project string) {
+		t.Helper()
+		mustApply(t, s, note(id, ref, project, "", id, "x", 0), "f", derived(nil))
+	}
+	replaced := func(id string, ref int64, project, by string) {
+		t.Helper()
+		m := note(id, ref, project, "", id, "x", 0)
+		m.SupersededBy = by
+		mustSupersede(t, s, m, "s", at(1))
+	}
+	current("newer-q", 1, "q")
+	current("newer-p", 2, "p")
+	current("other-q", 3, "q")
+	replaced("from-outside", 4, "p", "newer-q")   // replaced by a memory of another project
+	replaced("from-inside", 5, "p", "newer-p")    // replaced inside the project
+	replaced("in-q", 6, "q", "newer-p")           // a memory of q, replaced by one of p
+	replaced("by-nobody-stored", 7, "p", "ghost") // its replacement is not stored
+	if _, err := s.SetLinks(ctx, "", []graph.Link{
+		{ID: "l1", Kind: graph.LinkSupersedes, Source: "newer-q", Target: "from-outside", Confidence: 0.9, Reason: "r", JudgedAt: at(2)},
+		{ID: "l2", Kind: graph.LinkSupersedes, Source: "newer-p", Target: "from-inside", Project: "p", JudgedAt: at(2)},
+		{ID: "l3", Kind: graph.LinkSupersedes, Source: "newer-p", Target: "in-q", JudgedAt: at(2)},
+		{ID: "l4", Kind: graph.LinkSupersedes, Source: "ghost", Target: "by-nobody-stored", JudgedAt: at(2)},
+		// The same pair under another kind, and a supersedes link that lost to l1.
+		{ID: "l5", Kind: graph.LinkRelated, Source: "newer-q", Target: "from-outside", JudgedAt: at(2)},
+		{ID: "l6", Kind: graph.LinkSupersedes, Source: "other-q", Target: "from-outside", JudgedAt: at(1)},
+		// A second link that says the same as l1.
+		{ID: "l0", Kind: graph.LinkSupersedes, Source: "newer-q", Target: "from-outside", JudgedAt: at(3)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		project string
+		want    []graph.Link
+	}{
+		{"p", []graph.Link{
+			{ID: "l0", Kind: graph.LinkSupersedes, Source: "newer-q", Target: "from-outside", JudgedAt: at(3)},
+			{ID: "l1", Kind: graph.LinkSupersedes, Source: "newer-q", Target: "from-outside", Confidence: 0.9, Reason: "r", JudgedAt: at(2)},
+		}},
+		{"q", []graph.Link{{ID: "l3", Kind: graph.LinkSupersedes, Source: "newer-p", Target: "in-q", JudgedAt: at(2)}}},
+		{"nowhere", []graph.Link{}},
+	}
+	for _, tt := range tests {
+		got, err := s.OutsideReplacements(ctx, tt.project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("OutsideReplacements(%q) =\n  %+v\nwant\n  %+v", tt.project, got, tt.want)
+		}
+	}
 }
 
 func TestSetLinksCancelledContextChangesNothing(t *testing.T) {
@@ -429,9 +500,10 @@ func TestStatsCountsLinksAndMemories(t *testing.T) {
 	mustApply(t, s, note("c", 3, "q", "", "C", "x", 0), "f", derived(nil))
 	s.SetLinks(ctx, "", []graph.Link{
 		{ID: "l1", Kind: graph.LinkSupersedes, Source: "a", Target: "b", Project: "p", JudgedAt: at(1)},
-		{ID: "l2", Kind: graph.LinkRelated, Source: "c", Target: "a", Project: "q", JudgedAt: at(1)},
+		// Between two projects: it counts for neither of them.
+		{ID: "l2", Kind: graph.LinkRelated, Source: "c", Target: "a", JudgedAt: at(1)},
 	})
-	for project, want := range map[string][2]int{"": {3, 2}, "p": {2, 1}, "q": {1, 1}, "none": {0, 0}} {
+	for project, want := range map[string][2]int{"": {3, 2}, "p": {2, 1}, "q": {1, 0}, "none": {0, 0}} {
 		st, err := s.Stats(ctx, project)
 		if err != nil {
 			t.Fatal(err)

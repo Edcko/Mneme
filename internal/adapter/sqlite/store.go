@@ -878,13 +878,22 @@ func (s *Store) LinksOf(ctx context.Context, memoryIDs []string) ([]graph.Link, 
 		return out, nil
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, kind, source, target, project, confidence, reason, judged_at FROM links
-		WHERE source IN (SELECT value FROM json_each(?1)) OR target IN (SELECT value FROM json_each(?1))
-		ORDER BY id`, jsonStrings(memoryIDs))
+		SELECT `+linkCols+` FROM links l
+		WHERE l.source IN (SELECT value FROM json_each(?1)) OR l.target IN (SELECT value FROM json_each(?1))
+		ORDER BY l.id`, jsonStrings(memoryIDs))
 	if err != nil {
 		return nil, err
 	}
+	return scanLinks(rows)
+}
+
+// linkCols are the columns scanLinks reads, of a links table named l.
+const linkCols = `l.id, l.kind, l.source, l.target, l.project, l.confidence, l.reason, l.judged_at`
+
+// scanLinks reads rows of linkCols and closes them.
+func scanLinks(rows *sql.Rows) ([]graph.Link, error) {
 	defer rows.Close()
+	out := []graph.Link{}
 	for rows.Next() {
 		var l graph.Link
 		var kind, judged string
@@ -892,10 +901,28 @@ func (s *Store) LinksOf(ctx context.Context, memoryIDs []string) ([]graph.Link, 
 			return nil, err
 		}
 		l.Kind = graph.LinkKind(kind)
+		var err error
 		if l.JudgedAt, err = parseTime(judged); err != nil {
 			return nil, err
 		}
 		out = append(out, l)
 	}
 	return out, rows.Err()
+}
+
+// OutsideReplacements implements ingest.Graph. Only a link between a memory
+// and the replacement recorded for it counts: a run over every project chose
+// that replacement among every link it saw.
+func (s *Store) OutsideReplacements(ctx context.Context, project string) ([]graph.Link, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT `+linkCols+`
+		FROM memories m
+		JOIN links l ON l.target = m.id AND l.source = m.superseded_by AND l.kind = ?2
+		JOIN memories r ON r.id = l.source
+		WHERE m.project = ?1 AND r.project <> ?1
+		ORDER BY l.id`, project, string(graph.LinkSupersedes))
+	if err != nil {
+		return nil, err
+	}
+	return scanLinks(rows)
 }

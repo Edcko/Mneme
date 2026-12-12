@@ -159,6 +159,13 @@ type Graph interface {
 	// reports zero.
 	SetLinks(ctx context.Context, project string, links []graph.Link) (int, error)
 
+	// OutsideReplacements returns the links by which a memory stored under
+	// another project replaced a memory of project: for each memory of project
+	// whose recorded replacement is stored elsewhere, the supersedes links
+	// between the two, ordered by ID. A run limited to one project cannot see
+	// them, because the snapshot of a project holds only the links inside it.
+	OutsideReplacements(ctx context.Context, project string) ([]graph.Link, error)
+
 	// MarkIngested records that a run covering project, or every project when
 	// it is empty, finished at the given time.
 	MarkIngested(ctx context.Context, project string, at time.Time) error

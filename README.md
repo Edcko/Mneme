@@ -155,6 +155,7 @@ to everybody but its owner; the memories' text arrives with the next `ingest`.
 | Staying in sync | Each memory has a fingerprint. An unchanged memory costs no write. |
 | Memory text | Mneme keeps the type, title and text of each memory in its own database, with a full-text index, so a question needs neither engram nor the network. The copy is removed when engram no longer has the memory. |
 | Judged links | The links between memories that a judge settled in engram are imported: `related`, `compatible`, `scoped`, `supersedes`, `conflicts_with`. Pending ones and `not_conflict` are left out. |
+| Links between projects | `ingest --project P` reads only project P from engram, and engram leaves out of that the links that reach another project. Such links, and what they replace, are imported by `ingest` without `--project` and stay as that run left them in between. |
 | Superseded memories | When a judged link says a memory supersedes another, the older one stops contributing facts to the graph. It stays stored and searchable, and `recall` answers with the one that replaced it. |
 | Changed memories | Relations the memory no longer states are invalidated, never deleted, so history survives. |
 | Deleted memories | Their relations are invalidated and their mentions removed. An empty export never retires the graph unless you pass `--allow-empty`. |

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Edcko/Mneme/internal/extract"
+	"github.com/Edcko/Mneme/internal/graph"
 )
 
 var (
@@ -109,7 +110,16 @@ func (s *Service) Run(ctx context.Context, o Options) (Report, error) {
 	if len(snapshot.Memories) == 0 && len(known) > 0 && !o.AllowEmpty {
 		return r, ErrEmptySnapshot
 	}
-	mems, links := reconcile(snapshot)
+	// The snapshot of one project holds only the links inside it. What a
+	// memory of another project replaced was settled by a run over every
+	// project, and it stays as that run left it.
+	var outside []graph.Link
+	if o.Project != "" {
+		if outside, err = s.g.OutsideReplacements(ctx, o.Project); err != nil {
+			return r, fmt.Errorf("ingest: read the replacements from other projects: %w", err)
+		}
+	}
+	mems, links := reconcile(snapshot, outside)
 
 	version := s.ex.Version()
 	stored := make(map[string]bool, len(mems))

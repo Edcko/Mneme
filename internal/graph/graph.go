@@ -134,7 +134,8 @@ type Link struct {
 	Kind   LinkKind `json:"kind"`
 	Source string   `json:"source"`
 	Target string   `json:"target"`
-	// Project is the project of the source memory.
+	// Project is the project both memories belong to. It is empty when they
+	// belong to different projects: such a link is no project's own.
 	Project    string    `json:"project,omitempty"`
 	Confidence float64   `json:"confidence"`
 	Reason     string    `json:"reason,omitempty"`
@@ -174,7 +175,8 @@ type Stats struct {
 	RetiredRelations int `json:"retired_relations"`
 	// Memories counts the stored memories, current and superseded.
 	Memories int `json:"memories"`
-	// Links counts the stored links between memories.
+	// Links counts the stored links between memories. For one project it
+	// counts the links between two of its memories.
 	Links int `json:"links"`
 	// IngestedAt is when the last ingestion run that covered the scope
 	// finished; nil when there was none.

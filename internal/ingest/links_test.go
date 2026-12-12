@@ -189,6 +189,11 @@ func TestRunChoosesWhoSupersedesWhom(t *testing.T) {
 			want:  []string{"a<-c"},
 		},
 		{
+			name:  "judgments of the same instant are settled by the link's identity",
+			links: []Link{judged("l2", "supersedes", "b", "a"), judged("l1", "supersedes", "c", "a")},
+			want:  []string{"a<-c"},
+		},
+		{
 			name:  "two memories that supersede each other supersede nobody",
 			links: []Link{judged("l1", "supersedes", "a", "b"), judged("l2", "supersedes", "b", "a")},
 			want:  nil,
@@ -273,4 +278,122 @@ func TestRunRecordsWhenItFinished(t *testing.T) {
 			t.Errorf("after a refused empty snapshot: marks = %+v, links = %+v, want the ones of the first run", g.marks, g.links)
 		}
 	})
+}
+
+// A link whose two memories live in different projects is nobody's: a run
+// limited to one project can neither see it in its snapshot nor replace it.
+func TestRunStoresALinkAcrossProjectsUnderNoProject(t *testing.T) {
+	elsewhere := mem("x", "three")
+	elsewhere.Project = "other"
+	src := &fakeSource{
+		mems:  []Memory{mem("a", "one"), mem("b", "two"), elsewhere},
+		links: []Link{judged("inside", "related", "a", "b"), judged("across", "related", "a", "x"), judged("back", "related", "x", "b")},
+	}
+	g := newFakeGraph()
+	run(t, NewService(src, fakeExtractor{"v1"}, g), Options{})
+
+	got := map[string]string{}
+	for _, l := range g.links {
+		got[l.ID] = l.Project
+	}
+	want := map[string]string{"inside": "demo", "across": "", "back": ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("link projects = %v, want %v", got, want)
+	}
+}
+
+// supersedesFrom is a stored link by which a memory outside the snapshot
+// replaced one of its memories.
+func supersedesFrom(id, source, target string, at time.Time) graph.Link {
+	return graph.Link{ID: id, Kind: graph.LinkSupersedes, Source: source, Target: target, Confidence: 0.9, JudgedAt: at}
+}
+
+// engram's export of one project leaves out every link that reaches another
+// project, so the run takes from the graph what such a link settled.
+func TestRunOfOneProjectKeepsWhatAnotherProjectReplaced(t *testing.T) {
+	src := &fakeSource{mems: []Memory{mem("old", "one"), mem("kept", "two")}}
+	g := newFakeGraph()
+	g.outside = []graph.Link{supersedesFrom("x", "elsewhere", "old", judgedAt)}
+	svc := NewService(src, fakeExtractor{"v1"}, g)
+
+	r := run(t, svc, Options{Project: "demo"})
+
+	if want := []string{"demo"}; !reflect.DeepEqual(g.outsideAsked, want) {
+		t.Errorf("asked for the outside replacements of %v, want %v", g.outsideAsked, want)
+	}
+	if want := []string{"old<-elsewhere"}; !reflect.DeepEqual(g.superseded, want) || r.Superseded != 1 || r.Applied != 1 {
+		t.Fatalf("superseded = %v, report = %+v; want %v and one memory applied", g.superseded, r, want)
+	}
+	if !g.supersededAt[0].Equal(judgedAt) {
+		t.Errorf("superseded at %v, want the time of the judgment %v", g.supersededAt[0], judgedAt)
+	}
+	// The link is not the project's: the run neither stores nor removes it.
+	if len(g.links) != 0 || r.Links != 0 {
+		t.Errorf("links stored for the project = %v, want none", linkIDs(g.links))
+	}
+
+	if again := run(t, svc, Options{Project: "demo"}); again.Unchanged != 2 || again.Superseded != 0 || again.Applied != 0 {
+		t.Errorf("unchanged run = %+v, want 2 unchanged and nothing written", again)
+	}
+}
+
+// A run over every project sees every link, and asks the graph for none.
+func TestRunOverEveryProjectTrustsItsSnapshotOnly(t *testing.T) {
+	src := &fakeSource{mems: []Memory{mem("old", "one")}}
+	g := newFakeGraph()
+	g.outside = []graph.Link{supersedesFrom("x", "elsewhere", "old", judgedAt)}
+
+	r := run(t, NewService(src, fakeExtractor{"v1"}, g), Options{})
+
+	if len(g.outsideAsked) != 0 || len(g.superseded) != 0 || r.Applied != 1 {
+		t.Errorf("asked %v, superseded %v, report %+v; want nothing asked and the memory current", g.outsideAsked, g.superseded, r)
+	}
+}
+
+func TestRunOfOneProjectChoosesBetweenInsideAndOutsideReplacements(t *testing.T) {
+	earlier, later := judgedAt.Add(-time.Hour), judgedAt.Add(time.Hour)
+	tests := []struct {
+		name    string
+		outside []graph.Link
+		want    []string
+	}{
+		{"the outside judgment is the latest", []graph.Link{supersedesFrom("x", "elsewhere", "old", later)}, []string{"old<-elsewhere"}},
+		{"the inside judgment is the latest", []graph.Link{supersedesFrom("x", "elsewhere", "old", earlier)}, []string{"old<-new"}},
+		// As a run over every project would settle them: by the link's identity.
+		{"a tie that the inside link wins", []graph.Link{supersedesFrom("x", "elsewhere", "old", judgedAt)}, []string{"old<-new"}},
+		{"a tie that the outside link wins", []graph.Link{supersedesFrom("a", "elsewhere", "old", judgedAt)}, []string{"old<-elsewhere"}},
+		{"the latest of two outside judgments", []graph.Link{supersedesFrom("x", "far", "old", later), supersedesFrom("y", "farther", "old", later.Add(time.Hour))}, []string{"old<-farther"}},
+		{"a link about a memory the snapshot lacks", []graph.Link{supersedesFrom("x", "elsewhere", "ghost", later)}, []string{"old<-new"}},
+		{"a link from a memory of the snapshot is the snapshot's to tell", []graph.Link{supersedesFrom("x", "kept", "new", later)}, []string{"old<-new"}},
+		{"a link of another kind", []graph.Link{{ID: "x", Kind: graph.LinkRelated, Source: "elsewhere", Target: "kept", JudgedAt: later}}, []string{"old<-new"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			src := &fakeSource{
+				mems:  []Memory{mem("old", "one"), mem("new", "two"), mem("kept", "three")},
+				links: []Link{judged("inside", "supersedes", "new", "old")},
+			}
+			g := newFakeGraph()
+			g.outside = tt.outside
+			run(t, NewService(src, fakeExtractor{"v1"}, g), Options{Project: "demo"})
+			if !reflect.DeepEqual(g.superseded, tt.want) {
+				t.Errorf("superseded = %v, want %v", g.superseded, tt.want)
+			}
+			if got := linkIDs(g.links); !reflect.DeepEqual(got, []string{"inside"}) {
+				t.Errorf("stored links = %v, want only the one inside the project", got)
+			}
+		})
+	}
+}
+
+func TestRunStopsWhenTheOutsideReplacementsCannotBeRead(t *testing.T) {
+	src := &fakeSource{mems: []Memory{mem("a", "one")}}
+	g := newFakeGraph()
+	g.outsideErr = errors.New("disk gone")
+
+	_, err := NewService(src, fakeExtractor{"v1"}, g).Run(context.Background(), Options{Project: "demo"})
+
+	if err == nil || !errors.Is(err, g.outsideErr) || len(g.applied) != 0 || len(g.marks) != 0 {
+		t.Errorf("err = %v, applied = %v, marks = %v; want the read error and nothing written", err, g.applied, g.marks)
+	}
 }

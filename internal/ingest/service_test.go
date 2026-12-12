@@ -44,6 +44,11 @@ type fakeGraph struct {
 	linkScope    string
 	marks        []mark
 	failOn       string
+	// outside is what OutsideReplacements answers; outsideAsked records the
+	// projects it was asked for.
+	outside      []graph.Link
+	outsideAsked []string
+	outsideErr   error
 }
 
 // mark is one recorded end of a run.
@@ -112,6 +117,11 @@ func (g *fakeGraph) SetLinks(_ context.Context, project string, links []graph.Li
 	g.links = links
 	g.linkScope = project
 	return changed, nil
+}
+
+func (g *fakeGraph) OutsideReplacements(_ context.Context, project string) ([]graph.Link, error) {
+	g.outsideAsked = append(g.outsideAsked, project)
+	return g.outside, g.outsideErr
 }
 
 func (g *fakeGraph) MarkIngested(_ context.Context, project string, at time.Time) error {
