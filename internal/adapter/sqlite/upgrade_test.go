@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"database/sql"
+	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -195,6 +196,68 @@ func TestUpgradesAVersionTwoFileInPlace(t *testing.T) {
 	}
 	check("first open")
 	check("second open")
+}
+
+// The earlier program may have been stopped without a clean close: the file
+// then comes with a write-ahead log that holds its last writes.
+func TestUpgradesAVersionTwoFileWhoseWritesAreStillInTheLog(t *testing.T) {
+	origin := filepath.Join(t.TempDir(), "v2.db")
+	db, err := sql.Open("sqlite", origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(`PRAGMA journal_mode = WAL`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(versionTwoSchema + versionTwoRows); err != nil {
+		t.Fatal(err)
+	}
+	// The connection is still open, so the rows are in the log and not in the
+	// file. The copy is what a stopped program leaves behind.
+	path := filepath.Join(t.TempDir(), "v2.db")
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		data, err := os.ReadFile(origin + suffix)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if suffix == "-wal" && len(data) == 0 {
+			t.Fatal("the log is empty: the test would not cover a pending log")
+		}
+		if err := os.WriteFile(path+suffix, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer s.Close()
+	if v := userVersion(t, s); v != 3 {
+		t.Fatalf("user_version = %d, want 3", v)
+	}
+	st, err := s.Stats(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Entities != 2 || st.ActiveRelations != 1 || st.RetiredRelations != 1 || st.Memories != 2 || st.Links != 1 || st.IngestedAt == nil {
+		t.Fatalf("stats = %+v", st)
+	}
+	fp, _ := s.Fingerprints(ctx, "")
+	if !reflect.DeepEqual(fp, map[string]string{"a": "fp-a", "b": "fp-b"}) {
+		t.Fatalf("fingerprints = %+v", fp)
+	}
+	docs, err := s.Documents(ctx, []string{"a", "b"})
+	if err != nil || len(docs) != 2 {
+		t.Fatalf("documents = %+v, %v", docs, err)
+	}
+	for _, d := range docs {
+		if d.Source != graph.SourceEngram || d.Private {
+			t.Errorf("%s has source %q private %v", d.ID, d.Source, d.Private)
+		}
+	}
 }
 
 func TestAVersionOneFileUpgradesToVersionThree(t *testing.T) {
