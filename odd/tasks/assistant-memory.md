@@ -82,6 +82,7 @@ Acceptance:
   - A private note is titled by its `summary`, or by the fixed line `private note`, and its topic opens its content (`<topic>: <text>`): it is still found by its topic.
   - Two topics are the same when they match ignoring case, accents and surrounding space.
   - A note is superseded by the next `remember` of its topic, at that note's time. A `forget` retires every note of its topic written before it; a `remember` after it starts anew.
+  - A `forget` also retires the turns that began at or before its time and mention its topic (L18): they hold every term of the topic, function words aside, in what was heard, said, sent or returned, or in the values a tool ran with; a term is found as `recall` finds it. Labels, tool names, argument names and session names do not count. A topic without terms retires no turn. Removing the `forget` line brings the turns back.
 - "Unknown format versions are skipped with a warning; an unterminated last line is ignored (the writer may be mid-append)." A line that is not a JSON object, lacks a field its kind requires, or has an unknown `kind` is skipped with a warning that names the file and the line number. The rest is still read. An empty string is a value, not a missing field (A19): only `id`, `turn`, `kind`, `at` and `topic` must hold something.
 - Files are read in name order and events keep their order in the file. A turn may span two daily files and is still one memory.
 - Deleting a daily file retires its memories at the next run.
@@ -127,6 +128,7 @@ Acceptance:
 - A note is as private as the turn that wrote it (A4). One dictated to a cloud brain is not private. One written without a cloud brain is `private`, with the safe line `Nota guardada con un cerebro local` (`Tema olvidado con un cerebro local` for a `forget`); so is one whose caller does not say where the call comes from.
 - The topic is kept as one line.
 - Undoing a `forget` is the owner's: removing its line from `notes.jsonl` brings the notes back, and no tool does it. `forget` answers `Olvidado: <topic>.`, and its description says that nothing is deleted and that a note written afterwards starts anew.
+- `forget`'s description and the docs say that the earlier turns of the diary that mention the topic stop answering too (L18). Assumed for the owner: a successful `forget` also makes the agent drop the conversation it carries, because the model answers from it first.
 
 ### S8 · Docs
 
@@ -211,6 +213,7 @@ Akroa, shared by T6 and T7 and owned by the parent:
 - [x] T8 · S1-S8 · inline, after T2-T7 · composition root, README, end-to-end tests, differential check, seam with Akroa, whole suites · Mneme `cbc79ae`, and this document in the commit after it · evidence in L8-L12
 - [x] T9 · S1-S8 · delegated verifier, corrections inline · independent verification (the schema upgrade and private text are the named risks), then corrections · report in L14 · corrections in L15: Mneme `1e5afc7`, `43aee86`, `101d732`, `53b0c72`, `88a9c16`, `bf00e46`; Akroa `9736be4`, `2e8c072` · recheck in L16: both blockers fixed, no direct regression
 - [x] T10 · S5, S7 · inline · live test on the owner's machine, and the fix it asked for: a note the question names leads the answer · Mneme `6524515` · evidence in L17 · Risk: none (the differential check covers the shared search)
+- [x] T11 · S4, S7 · inline · a `forget` also retires the earlier turns that mention its topic; Akroa's wording · Mneme `36309e0`, `23e1fcb`, Akroa `2f04fc2` · evidence in L18
 
 Route: the split of the `recall` feature, which worked: the parent fixes the contracts, bounded writers fill disjoint surfaces in parallel, the parent composes and owns git in both repositories.
 
@@ -273,3 +276,9 @@ Route: the split of the `recall` feature, which worked: the parent fixes the con
   - Known and kept: the turn that asks a question is already in the journal and can be part of its own answer (README); the turns in which a question was asked before match its words again.
   - The owner's journal now holds the 11 turns of the test and no live note (2 remember, 2 forget lines). Nothing pushed or merged.
   - Count: `6524515` adds 473 lines and removes 17, one behavior with its tests and docs.
+- L18 (2026-12-12) the owner's decision on the limit of L11 (1). Asked: "Mi recomendación es que «olvida X» también saque de las respuestas los turnos anteriores que mencionan X. Los archivos conservarían todo, pero dejarían de responder también turnos que mencionan esa palabra por otro motivo. ¿Quieres que lo implemente así?" Answer: "si implementalo asi". S4 and S7 rewritten, T11 added.
+  - Done, RED first in both. Mneme: `gofmt`, `go vet`, `go test`, `-race` ok in 13 packages. Akroa: the same 119 tests fail before and after; 3505 pass (6 new).
+  - Differential against the previous build (synthetic): 28 of 28 outputs identical where no earlier turn mentions a forgotten topic; where one does, 11 of 14 differ: retired turns, memory count, two engram notes swapping places (bm25 follows what is stored).
+  - Seam (Akroa's registry and loop, scripted brain): after the forget the brain starts from 1 message, not 17, and reads no "Zen".
+  - Real journal: 9 of 11 test turns retired; the one asked after the last forget still answered, so Akroa's `forget` ran once more (fifth line): nothing of the journal answers the topic.
+  - Cost: 19,600 synthetic turns, 5 forgets: a recall takes about 0.1 s over its 0.9 s. Limits: a topic of several words retires only turns holding them all; engram's work notes are not forgotten.
