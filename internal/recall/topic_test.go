@@ -3,6 +3,7 @@ package recall
 import (
 	"reflect"
 	"testing"
+	"unicode"
 )
 
 func TestWords(t *testing.T) {
@@ -10,6 +11,38 @@ func TestWords(t *testing.T) {
 	want := []string{"cual", "es", "mi", "navegador", "el", "de", "2026", "set", "volume"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Words() = %q, want %q", got, want)
+	}
+}
+
+// Words folds the whole text and then cuts it. That is the same as cutting it
+// and folding each word only while folding never turns a letter into something
+// that is not one, or the other way round.
+func TestFoldingKeepsWhatIsALetter(t *testing.T) {
+	for from, to := range accents {
+		if !isWordRune(from) || !isWordRune(to) {
+			t.Errorf("accents maps %q to %q: both must be letters", from, to)
+		}
+	}
+	text := "ÁRBOL de Ñandú, el PINGÜINO-azul: 3 CAFÉS; ¿Y el sueño?"
+	var each []string
+	for _, w := range tokens(text) {
+		each = append(each, fold(w))
+	}
+	if got := Words(text); !reflect.DeepEqual(got, each) {
+		t.Errorf("Words() = %q, want each word folded apart: %q", got, each)
+	}
+}
+
+// foldRune answers ASCII without the table. It must answer what the table and
+// unicode.ToLower would.
+func TestFoldRuneOverASCIIIsLowerCaseAlone(t *testing.T) {
+	for r := rune(0); r < 0x80; r++ {
+		if got, want := foldRune(r), unicode.ToLower(r); got != want {
+			t.Errorf("foldRune(%q) = %q, want %q", r, got, want)
+		}
+		if _, accented := accents[r]; accented {
+			t.Errorf("accents holds the ASCII character %q, which foldRune never looks up", r)
+		}
 	}
 }
 

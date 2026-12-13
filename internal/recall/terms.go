@@ -3,6 +3,7 @@ package recall
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // accents maps the accented letters of Spanish and the usual Latin alphabets
@@ -19,6 +20,13 @@ var accents = map[rune]rune{
 
 // foldRune lower-cases r and removes its accent.
 func foldRune(r rune) rune {
+	// ASCII has no accents, and most text is ASCII: it skips the table.
+	if r < utf8.RuneSelf {
+		if 'A' <= r && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}
 	r = unicode.ToLower(r)
 	if plain, ok := accents[r]; ok {
 		return plain
@@ -226,9 +234,9 @@ func (term topicTerm) in(words []string) bool {
 // Words returns the words of text in order, in lower case and without
 // accents, which is how the terms of a topic are compared with them.
 func Words(text string) []string {
-	words := tokens(text)
-	for i, w := range words {
-		words[i] = fold(w)
-	}
-	return words
+	// Folding keeps every character a letter or not as it was, so the text is
+	// folded once and then cut, instead of folding each word apart.
+	return strings.FieldsFunc(fold(text), func(r rune) bool {
+		return !isWordRune(r)
+	})
 }
