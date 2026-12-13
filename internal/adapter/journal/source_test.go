@@ -606,3 +606,32 @@ func TestOnlyWhatATurnSaysMentionsATopic(t *testing.T) {
 		t.Errorf("deleted = %v, want %v", got, want)
 	}
 }
+
+// Written from the rules alone by the independent verification of the change:
+// one turn for each thing that does and does not make a forget retire it.
+func TestAForgetRetiresOnlyTheEarlierTurnsThatSayItsTopic(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, day,
+		// A value deep inside what a tool ran with.
+		evt("a1", "2026-12-12T10:00:00Z", "heard", "t1", `,"text":"algo"`)+
+			evt("a2", "2026-12-12T10:00:01Z", "tool", "t1", `,"name":"x","args":{"n":{"l":["Navegador"]}},"status":"ok","text":""`)+
+			// Only the names of a tool, of an argument and of a session.
+			evt("b1", "2026-12-12T10:01:00Z", "heard", "t2", `,"text":"prueba"`)+
+			evt("b2", "2026-12-12T10:01:01Z", "tool", "t2", `,"name":"navegador","args":{"navegador":1},"status":"ok","text":"listo"`)+
+			evt("b3", "2026-12-12T10:01:02Z", "sent", "t2", `,"session":"navegador","text":"hola"`)+
+			// Only the safe line of a private event.
+			evt("c1", "2026-12-12T10:02:00Z", "heard", "t3", `,"text":"algo privado","private":true,"summary":"navegador"`)+
+			// In the second of the forget, and after it.
+			evt("d1", "2026-12-12T11:00:00Z", "heard", "t4", `,"text":"navegador en el segundo del olvido"`)+
+			evt("e1", "2026-12-12T11:30:00Z", "heard", "t5", `,"text":"mi navegador de nuevo"`))
+	write(t, root, notesFile,
+		evt("f1", "2026-12-12T11:00:00Z", "forget", "", `,"topic":" NAVEGADOR "`)+
+			evt("f2", "2026-12-12T11:00:00Z", "forget", "", `,"topic":"el de la"`))
+
+	s := snap(t, root)
+	for id, want := range map[string]bool{"t1": true, "t2": false, "t3": false, "t4": true, "t5": false} {
+		if got := byID(t, s, "journal:turn:"+id).Deleted; got != want {
+			t.Errorf("turn %s: deleted = %v, want %v", id, got, want)
+		}
+	}
+}
