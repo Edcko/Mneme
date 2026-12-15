@@ -46,6 +46,7 @@ runs only touch memories that changed and finish in about a second.
 | `mneme stats [--project P]` | Show how big the graph is |
 | `mneme mcp` | Serve the graph to agents over MCP (stdio) |
 | `mneme tui [--project P]` | Browse the graph in a terminal UI |
+| `mneme version` | Print the version: the release the program was installed from, or the one of its commit when it was built from a checkout |
 
 `<ref>` is an entity name or an id such as `#42`. A name that exists in several
 projects is ambiguous: Mneme lists the candidates and asks for an id or

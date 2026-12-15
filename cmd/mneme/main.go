@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -16,8 +17,28 @@ import (
 	"github.com/Edcko/Mneme/internal/adapter/tui"
 )
 
-// version is set at build time with -ldflags "-X main.version=<value>".
-var version = "dev"
+// version is set at build time with -ldflags "-X main.version=<value>". Left
+// empty, the program reports the version the Go toolchain recorded in it.
+var version string
+
+// readBuildInfo reads what the Go toolchain recorded in the program. Tests
+// replace it.
+var readBuildInfo = debug.ReadBuildInfo
+
+// reportedVersion is the version every interface shows. One set at build time
+// wins. Otherwise it is the module version the toolchain recorded: the release
+// for a program installed with "go install ...@<version>", and a version
+// derived from the commit for a build from a checkout. A program that carries
+// no such record, as a test binary does, reports "dev".
+func reportedVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := readBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
 
 // mcpFreshness is how old the graph may be before the MCP server refreshes it
 // from engram ahead of answering.
@@ -54,13 +75,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		journal, journalActive = lazyJournal{g}, lazyJournal{g}.Active
 	}
 
+	// The command line, the MCP server and the terminal UI show one version.
+	shown := reportedVersion()
 	app := &cli.App{
 		Queries:       lazyQueries{g},
 		Ingester:      lazyIngester{g},
 		Journal:       journal,
 		JournalActive: journalActive,
 		Recaller:      lazyRecaller{g},
-		Version:       version,
+		Version:       shown,
 		Stdout:        stdout,
 		Stderr:        stderr,
 		Environment: []cli.Setting{
@@ -80,7 +103,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 			Queries:   queries,
 			Ingester:  ingester,
 			Freshness: mcpFreshness,
-			Version:   version,
+			Version:   shown,
 		})
 	}
 	app.RunTUI = func(ctx context.Context, project string) error {
@@ -88,7 +111,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, getenv fu
 		if err != nil {
 			return err
 		}
-		return tui.Run(ctx, queries, tui.Options{Project: project, Version: version})
+		return tui.Run(ctx, queries, tui.Options{Project: project, Version: shown})
 	}
 	return app.Run(ctx, args)
 }
