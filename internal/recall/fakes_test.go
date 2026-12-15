@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/extract"
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/extract"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
 )
 
 var t0 = time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)

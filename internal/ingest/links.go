@@ -3,7 +3,7 @@ package ingest
 import (
 	"sort"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // reconcile applies the links of a snapshot to its memories. It returns the

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // Bounds applied to every query, so a single call cannot flood an agent's

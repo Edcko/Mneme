@@ -7,8 +7,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/recall"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/recall"
 )
 
 // versionTwoSchema is the shape version two created, kept as text so that the

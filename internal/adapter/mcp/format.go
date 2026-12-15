@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/query"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/query"
 )
 
 const dateLayout = "2006-01-02"

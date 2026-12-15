@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
 )
 
 // attempt is the outcome of one refresh.

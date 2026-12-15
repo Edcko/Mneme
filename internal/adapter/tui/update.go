@@ -3,7 +3,7 @@ package tui
 import (
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // Update implements tea.Model.

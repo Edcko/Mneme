@@ -19,9 +19,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/ingest"
-	"github.com/Edcko/Mneme/internal/recall"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/recall"
 )
 
 var _ ingest.Source = (*Source)(nil)

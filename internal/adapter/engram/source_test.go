@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
 )
 
 type call struct {

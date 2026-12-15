@@ -1,4 +1,4 @@
-module github.com/Edcko/Mneme
+module github.com/Edcko/Mneme/v2
 
 go 1.27.4
 

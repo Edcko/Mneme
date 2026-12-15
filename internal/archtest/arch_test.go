@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-const module = "github.com/Edcko/Mneme"
+const module = "github.com/Edcko/Mneme/v2"
 
 // corePackages may import only the standard library and each other.
 var corePackages = []string{"graph", "extract", "ingest", "query", "recall"}

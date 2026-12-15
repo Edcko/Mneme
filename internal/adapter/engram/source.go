@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
 )
 
 var _ ingest.Source = (*Source)(nil)

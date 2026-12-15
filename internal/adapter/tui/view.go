@@ -6,7 +6,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 const (

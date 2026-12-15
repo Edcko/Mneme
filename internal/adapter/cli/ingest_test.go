@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Edcko/Mneme/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
 )
 
 // scripted is an Ingester that answers what it was given and notes its turn.

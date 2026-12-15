@@ -6,8 +6,8 @@ import (
 	"sort"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/extract"
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/extract"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // searchFactor is how many more matches than the limit are asked for, because

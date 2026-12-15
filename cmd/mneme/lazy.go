@@ -8,15 +8,15 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Edcko/Mneme/internal/adapter/cli"
-	"github.com/Edcko/Mneme/internal/adapter/engram"
-	"github.com/Edcko/Mneme/internal/adapter/journal"
-	"github.com/Edcko/Mneme/internal/adapter/sqlite"
-	"github.com/Edcko/Mneme/internal/extract/rules"
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/ingest"
-	"github.com/Edcko/Mneme/internal/query"
-	"github.com/Edcko/Mneme/internal/recall"
+	"github.com/Edcko/Mneme/v2/internal/adapter/cli"
+	"github.com/Edcko/Mneme/v2/internal/adapter/engram"
+	"github.com/Edcko/Mneme/v2/internal/adapter/journal"
+	"github.com/Edcko/Mneme/v2/internal/adapter/sqlite"
+	"github.com/Edcko/Mneme/v2/internal/extract/rules"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/query"
+	"github.com/Edcko/Mneme/v2/internal/recall"
 )
 
 // lazyGraph opens the graph store the first time a use case is needed. A

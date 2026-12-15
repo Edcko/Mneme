@@ -7,10 +7,10 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/Edcko/Mneme/internal/adapter/cli"
-	"github.com/Edcko/Mneme/internal/extract"
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/adapter/cli"
+	"github.com/Edcko/Mneme/v2/internal/extract"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
 )
 
 // journalExtractorVersion names what is derived from a journal memory. It is

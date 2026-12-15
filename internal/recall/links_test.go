@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 func TestLinksOfMemory(t *testing.T) {

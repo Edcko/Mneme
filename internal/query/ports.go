@@ -5,7 +5,7 @@ package query
 import (
 	"context"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // EntityFilter narrows an entity listing.

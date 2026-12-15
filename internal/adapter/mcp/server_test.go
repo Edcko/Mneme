@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/ingest"
-	"github.com/Edcko/Mneme/internal/query"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/query"
 	"github.com/mark3labs/mcp-go/mcp"
 )
 

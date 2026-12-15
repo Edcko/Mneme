@@ -3,8 +3,8 @@ package ingest
 import (
 	"strings"
 
-	"github.com/Edcko/Mneme/internal/extract"
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/extract"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // Derive maps an extraction result onto graph identities.

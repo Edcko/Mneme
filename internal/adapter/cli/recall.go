@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/recall"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/recall"
 )
 
 // textOption is a text option that knows whether it was given. An option

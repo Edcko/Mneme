@@ -12,10 +12,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/ingest"
-	"github.com/Edcko/Mneme/internal/query"
-	"github.com/Edcko/Mneme/internal/recall"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/query"
+	"github.com/Edcko/Mneme/v2/internal/recall"
 )
 
 // Queries is the read side of the graph the CLI needs. *query.Service

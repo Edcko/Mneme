@@ -3,7 +3,7 @@ package recall
 import (
 	"sort"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // groupKey identifies an entity across projects.

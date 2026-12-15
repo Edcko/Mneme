@@ -12,9 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/adapter/cli"
-	"github.com/Edcko/Mneme/internal/adapter/mcp"
-	"github.com/Edcko/Mneme/internal/adapter/tui"
+	"github.com/Edcko/Mneme/v2/internal/adapter/cli"
+	"github.com/Edcko/Mneme/v2/internal/adapter/mcp"
+	"github.com/Edcko/Mneme/v2/internal/adapter/tui"
 )
 
 // version is set at build time with -ldflags "-X main.version=<value>". Left

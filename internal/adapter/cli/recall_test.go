@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/recall"
+	"github.com/Edcko/Mneme/v2/internal/recall"
 )
 
 type fakeRecaller struct {

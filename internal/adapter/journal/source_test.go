@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
 )
 
 // evt builds one journal line. extra holds further fields, already as JSON

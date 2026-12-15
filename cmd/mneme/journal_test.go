@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // journal gives the harness a journal root, as the assistant would have

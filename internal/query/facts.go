@@ -3,7 +3,7 @@ package query
 import (
 	"sort"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // facts turns stored assertions into what a reader wants to see.

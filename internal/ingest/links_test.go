@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 var judgedAt = time.Date(2026, 12, 11, 8, 0, 0, 0, time.UTC)

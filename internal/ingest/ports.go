@@ -7,7 +7,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // Memory is one record read from a memory source.

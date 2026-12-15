@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Edcko/Mneme/internal/extract"
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/extract"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

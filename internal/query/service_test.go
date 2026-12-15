@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Edcko/Mneme/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/graph"
 )
 
 // fakeReader is an in-memory graph that follows the Reader contract.

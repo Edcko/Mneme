@@ -19,18 +19,29 @@ alone, with the journal alone, or with both.
 ## Quick path
 
 ```sh
-go build -o mneme ./cmd/mneme   # needs Go 1.27.4 or newer, and engram on your PATH
+go install github.com/Edcko/Mneme/v2/cmd/mneme@latest   # needs Go 1.27.4 or newer, and engram on your PATH
 
-./mneme ingest                  # build or refresh the graph
-./mneme recall "why did we choose kafka for the queue?"
-./mneme recall --since 2h       # what was remembered in the last two hours
-./mneme search sqlite           # find entities
-./mneme entity SQLite --project myproject
-./mneme tui                     # browse it
+mneme ingest                  # build or refresh the graph
+mneme recall "why did we choose kafka for the queue?"
+mneme recall --since 2h       # what was remembered in the last two hours
+mneme search sqlite           # find entities
+mneme entity SQLite --project myproject
+mneme tui                     # browse it
 ```
+
+`go install` puts `mneme` in Go's bin directory (`go env GOBIN`, or
+`$(go env GOPATH)/bin` when that is empty), which has to be on your `PATH`.
+From a checkout, `go build -o mneme ./cmd/mneme` builds the same program.
 
 The first `ingest` over a few thousand memories takes about ten seconds. Later
 runs only touch memories that changed and finish in about a second.
+
+### Versions
+
+Mneme's own releases start at `v2`, which is why the path to install ends in
+`/v2`. The tags up to `v1.11.0` in this repository are engram's releases, kept
+from the time the repository was a fork of it: the same command without `/v2`
+finds those and fails. `mneme version` prints the version in use.
 
 ## Commands
 

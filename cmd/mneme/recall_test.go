@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/recall"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/recall"
 )
 
 // recall runs `mneme recall --json` and decodes the document it prints.

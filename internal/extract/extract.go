@@ -2,7 +2,7 @@
 // LLM, hybrid) implement Extractor; callers never depend on a concrete one.
 package extract
 
-import "github.com/Edcko/Mneme/internal/graph"
+import "github.com/Edcko/Mneme/v2/internal/graph"
 
 // Entity is a single entity found in text.
 type Entity struct {

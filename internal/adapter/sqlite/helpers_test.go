@@ -1,8 +1,8 @@
 package sqlite
 
 import (
-	"github.com/Edcko/Mneme/internal/graph"
-	"github.com/Edcko/Mneme/internal/query"
+	"github.com/Edcko/Mneme/v2/internal/graph"
+	"github.com/Edcko/Mneme/v2/internal/query"
 )
 
 func queryFilter(text string, t graph.EntityType) query.EntityFilter {

@@ -1,8 +1,8 @@
 package mcp
 
 import (
-	"github.com/Edcko/Mneme/internal/ingest"
-	"github.com/Edcko/Mneme/internal/query"
+	"github.com/Edcko/Mneme/v2/internal/ingest"
+	"github.com/Edcko/Mneme/v2/internal/query"
 )
 
 var (
