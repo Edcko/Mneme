@@ -337,6 +337,9 @@ The core (`graph`, `extract`, `ingest`, `query`, `recall`) imports only the
 standard library. Adapters import the core and never each other. The tests in
 `internal/archtest` fail when either rule is broken.
 
+`odd/` holds the working documents of each feature. Its own `go.mod` keeps it
+out of the module that `go install` downloads.
+
 ## Development
 
 ```sh
